@@ -163,7 +163,9 @@ async function run(file) {
     buildTable(); update();
     $("out").hidden = false;
     const n = Object.keys(teeth).length;
-    setStatus(n ? `Klaar: ${n} gemeten elementen gevonden. Controleer de gele vakjes.` :
+    const notRead = [...UPPER, ...LOWER].filter(x => !detected.includes(x));
+    setStatus(n ? `Klaar: ${n} gemeten elementen gevonden. Controleer de gele vakjes.` +
+      (notRead.length ? ` Elementnummer niet gevonden: ${notRead.join(", ")}.` : "") :
       "Geen meetwaarden gevonden. Is dit een screenshot van het volledige parodontogram?", !n);
   } catch (e) {
     console.error(e);
@@ -180,15 +182,19 @@ function parse(words, px, W, H) {
 
   // Elementrijen: de woorden "Element" bovenaan en onderaan
   let elemRows = labels.filter(w => isWord(w, /^element$/i)).map(w => w.cy).sort((a, b) => a - b);
-  const twoDigit = words.filter(w => /^\d{2}$/.test(clean(w.t)) && FDI.has(+clean(w.t)));
+  // Elementnummers: veelvoorkomende leesfouten herstellen ("Il", "ll", "|1" → 11, "Z2" → 22, enz.)
+  const asNum = s => clean(s.replace(/[Il|!i\]\[]/g, "1").replace(/[Oo]/g, "0").replace(/[Ss]/g, "5")
+                             .replace(/[Zz]/g, "2").replace(/B/g, "8").replace(/[Gb]/g, "6"));
+  const twoDigit = words.map(w => ({ ...w, num: asNum(w.t) }))
+                        .filter(w => /^\d{2}$/.test(w.num) && FDI.has(+w.num));
   if (elemRows.length < 2) {   // terugval: rijen met de meeste elementnummers
     const ys = twoDigit.map(w => w.cy).sort((a, b) => a - b);
     elemRows = [ys[0], ys[ys.length - 1]];
   }
   const topY = elemRows[0], botY = elemRows[elemRows.length - 1], midY = (topY + botY) / 2;
-  const pick = (y, list) => twoDigit.filter(w => Math.abs(w.cy - y) < 14 && list.includes(+clean(w.t)))
-                                    .map(w => ({ n: +clean(w.t), x: w.cx }));
-  const upperEl = pick(topY, UPPER), lowerEl = pick(botY, LOWER);
+  const pick = (y, list) => twoDigit.filter(w => Math.abs(w.cy - y) < 14 && list.includes(+w.num))
+                                    .map(w => ({ n: +w.num, x: w.cx }));
+  let upperEl = pick(topY, UPPER), lowerEl = pick(botY, LOWER);
   detected = [...upperEl, ...lowerEl].map(e => e.n);
   if (upperEl.length + lowerEl.length < 3) throw new Error("De elementnummers (18 … 48) zijn niet herkend.");
 
@@ -205,6 +211,33 @@ function parse(words, px, W, H) {
     const step = (w.x1 - w.x0) / s.length;
     [...s].forEach((ch, i) => digits.push({ v: +ch, x: w.x0 + (i + 0.5) * step, y: w.cy }));
   });
+
+  // Elementnummer niet gelezen? Plaats afleiden uit de buren en de meetwaarden in die kolom.
+  const fill = (els, seq, upper) => {
+    const have = new Map(els.map(e => [e.n, e.x]));
+    const inJaw = d => (d.y < midY) === upper;
+    for (let i = 0; i < seq.length; i++) {
+      const n = seq[i];
+      if (have.has(n)) continue;
+      let l = i - 1; while (l >= 0 && !have.has(seq[l])) l--;
+      let r = i + 1; while (r < seq.length && !have.has(seq[r])) r++;
+      let lo, hi;
+      if (l >= 0 && r < seq.length) {
+        const xl = have.get(seq[l]), xr = have.get(seq[r]), step = (xr - xl) / (r - l);
+        if (Math.abs(step - colW) < colW * 0.12) { have.set(n, xl + step * (i - l)); continue; }  // gelijkmatig verdeeld
+        if (r - l !== 2) continue;
+        lo = xl + colW * 0.5; hi = xr - colW * 0.5;
+      } else if (l >= 0 && i - l === 1) { const xl = have.get(seq[l]); lo = xl + colW * 0.5; hi = xl + colW * 1.5; }
+      else if (r < seq.length && r - i === 1) { const xr = have.get(seq[r]); lo = xr - colW * 1.5; hi = xr - colW * 0.5; }
+      else continue;
+      const ds = digits.filter(d => inJaw(d) && d.x > lo && d.x < hi);
+      if (ds.length >= 3) have.set(n, ds.reduce((s, d) => s + d.x, 0) / ds.length);
+    }
+    return seq.filter(n => have.has(n)).map(n => ({ n, x: have.get(n) }));
+  };
+  upperEl = fill(upperEl, UPPER, true);
+  lowerEl = fill(lowerEl, LOWER, false);
+  detected = [...upperEl, ...lowerEl].map(e => e.n);
 
   const pockets = labels.filter(w => isWord(w, /^pocket$/i)).sort((a, b) => a.cy - b.cy);
   const lgs = labels.filter(w => isWord(w, /^(lg|l6|1g)$/i));
@@ -301,7 +334,7 @@ function parse(words, px, W, H) {
       const c = lineColors(e.x - colW * 0.35, e.x + colW * 0.35, y - half, y + half);
       teeth[e.n].furc = c.black > 4 ? 3 : c.blue > 4 ? 2 : c.red > 4 ? 1 : 0;
       // Mobiliteit: klein cijfer rechtsboven in hetzelfde icoontje
-      mobJobs.push({ n: e.n, x0: e.x + colW * 0.08, x1: e.x + colW * 0.5, y0: y - half * 1.5, y1: y - half * 0.35 });
+      mobJobs.push({ n: e.n, x0: e.x + colW * 0.08, x1: e.x + colW * 0.64, y0: y - half * 1.6, y1: y - half * 0.35 });
     }
   }
 }
@@ -316,22 +349,32 @@ async function readMobility(base) {
     const w = Math.min(base.width - x0, Math.round(j.x1 - j.x0)), h = Math.min(base.height - y0, Math.round(j.y1 - j.y0));
     if (w < 3 || h < 3) continue;
     const d = ctx.getImageData(x0, y0, w, h).data;
-    let dark = 0;
-    for (let i = 0; i < d.length; i += 4) if (d[i] < 110 && d[i + 1] < 110 && d[i + 2] < 110) dark++;
+    const isDark = (x, y) => { const i = (y * w + x) * 4; return d[i] < 110 && d[i + 1] < 110 && d[i + 2] < 110; };
+    let dark = 0, minX = w, minY = h, maxX = -1, maxY = -1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (isDark(x, y)) {
+      dark++; if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
     if (dark < 4) continue;               // geen cijfer in de hoek: geen mobiliteit
+    const bw = maxX - minX + 1, bh = maxY - minY + 1;
     if (!digitWorker) {
       digitWorker = await Tesseract.createWorker("eng");
       await digitWorker.setParameters({ tessedit_char_whitelist: "0123456789", tessedit_pageseg_mode: "10" });
     }
-    const z = 6, pad = 24, c = document.createElement("canvas");
-    c.width = w * z + pad * 2; c.height = h * z + pad * 2;
+    // Alleen het cijfer zelf, als zuiver zwart-wit en sterk vergroot, met witte rand eromheen
+    const z = 8, pad = 30, c = document.createElement("canvas");
+    c.width = bw * z + pad * 2; c.height = bh * z + pad * 2;
     const cc = c.getContext("2d");
     cc.fillStyle = "#fff"; cc.fillRect(0, 0, c.width, c.height);
-    cc.imageSmoothingQuality = "high";
-    cc.drawImage(base, x0, y0, w, h, pad, pad, w * z, h * z);
+    cc.fillStyle = "#000";
+    for (let y = minY; y <= maxY; y++) for (let x = minX; x <= maxX; x++)
+      if (isDark(x, y)) cc.fillRect(pad + (x - minX) * z, pad + (y - minY) * z, z, z);
     const { data } = await digitWorker.recognize(c);
-    const m = (data.text || "").match(/[1-4]/);
-    if (m) t.mob = +m[0]; else t.mobUnsure = true;   // wel iets zichtbaar, maar niet herkend
+    const m = (data.text || "").match(/\d/);
+    let v = m ? +m[0] : null;
+    // De "1" in dit lettertype heeft een vlaggetje en wordt vaak als 7 gelezen; mobiliteit gaat niet hoger dan 4.
+    // Een smal cijfer dat niet herkend wordt, is ook een 1.
+    if (v === 7 || ((v == null || v === 0) && bw <= bh * 0.6)) v = 1;
+    if (v >= 1 && v <= 4) t.mob = v; else t.mobUnsure = true;   // wel iets zichtbaar, maar niet herkend
   }
 }
 
