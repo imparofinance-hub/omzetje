@@ -409,25 +409,20 @@ async function readMobility(base) {
     }
     if (dark < 4) continue;               // geen cijfer in de hoek: geen mobiliteit
     const bw = maxX - minX + 1, bh = maxY - minY + 1;
-    if (!digitWorker) {
-      digitWorker = await Tesseract.createWorker("eng");
-      await digitWorker.setParameters({ tessedit_char_whitelist: "0123456789", tessedit_pageseg_mode: "10" });
-    }
-    // Alleen het cijfer zelf, als zuiver zwart-wit en sterk vergroot, met witte rand eromheen
-    const z = 8, pad = 30, c = document.createElement("canvas");
-    c.width = bw * z + pad * 2; c.height = bh * z + pad * 2;
-    const cc = c.getContext("2d");
-    cc.fillStyle = "#fff"; cc.fillRect(0, 0, c.width, c.height);
-    cc.fillStyle = "#000";
-    for (let y = minY; y <= maxY; y++) for (let x = minX; x <= maxX; x++)
-      if (isDark(x, y)) cc.fillRect(pad + (x - minX) * z, pad + (y - minY) * z, z, z);
-    const { data } = await digitWorker.recognize(c);
-    const m = (data.text || "").match(/\d/);
-    let v = m ? +m[0] : null;
-    // De "1" in dit lettertype heeft een vlaggetje en wordt vaak als 7 gelezen; mobiliteit gaat niet hoger dan 4.
-    // Een smal cijfer dat niet herkend wordt, is ook een 1.
-    if (v === 7 || ((v == null || v === 0) && bw <= bh * 0.6)) v = 1;
-    if (v >= 1 && v <= 4) t.mob = v; else t.mobUnsure = true;   // wel iets zichtbaar, maar niet herkend
+    if (bh < 5 || bw > bh * 1.2) { t.mobUnsure = true; continue; }   // geen herkenbaar cijfer
+
+    /* Herkenning op vorm (het cijfer is maar ± 5 × 9 pixels; tekstherkenning is daar onbetrouwbaar).
+       Iets ruimere drempel voor de vorm, zodat ook de grijze randpixels van het cijfer meetellen. */
+    const ink = (x, y) => { const i = (y * w + x) * 4, r = d[i], g = d[i + 1], b = d[i + 2];
+                            const mx = Math.max(r, g, b); return mx < 100 && mx - Math.min(r, g, b) < 60; };
+    const left = c => c < bw / 2;
+    let leftBelow = false, lowLeft = false, bottom = 0;
+    for (let r = 2; r < bh; r++) for (let c = 0; c < bw; c++) if (left(c) && ink(minX + c, minY + r)) leftBelow = true;
+    for (let r = Math.ceil(bh * 0.65); r < bh - 1; r++) for (let c = 0; c < bw; c++) if (left(c) && ink(minX + c, minY + r)) lowLeft = true;
+    for (let c = 0; c < bw; c++) if (ink(minX + c, maxY)) bottom++;
+    // 1: alleen vlaggetje boven + staafje rechts      4: onderste rij smal (alleen het staafje)
+    // 2: onderin ook pixels links                     3: onderin alleen pixels rechts
+    t.mob = !leftBelow ? 1 : bottom < bw * 0.6 ? 4 : lowLeft ? 2 : 3;
   }
 }
 
