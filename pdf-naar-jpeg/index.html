@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF naar JPEG</title>
+<style>
+  :root { --accent:#2563eb; --border:#d4d4d8; --muted:#6b7280; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Segoe UI",Arial,sans-serif; background:#f4f4f5; color:#18181b; }
+  main { max-width:900px; margin:0 auto; padding:24px 16px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  p.sub { color:var(--muted); margin:0 0 18px; font-size:14px; }
+  #drop { border:2px dashed var(--border); border-radius:12px; background:#fff; padding:44px 20px;
+          text-align:center; cursor:pointer; transition:.15s; }
+  #drop.over { border-color:var(--accent); background:#eff6ff; }
+  #drop strong { font-size:17px; display:block; margin-bottom:6px; }
+  #drop span { color:var(--muted); font-size:14px; }
+  .opts { margin:12px 2px 20px; font-size:14px; color:#3f3f46; display:flex; gap:18px; flex-wrap:wrap; align-items:center; }
+  .opts select, .opts input[type=number] { font:inherit; font-size:13px; padding:3px 6px; border:1px solid var(--border); border-radius:6px; }
+  .opts input[type=number] { width:64px; }
+  .card { background:#fff; border:1px solid var(--border); border-radius:10px; margin-bottom:18px; overflow:hidden; }
+  .card .top { padding:12px 14px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; border-bottom:1px solid var(--border); }
+  .card .name { font-weight:600; flex:1; min-width:200px; word-break:break-all; }
+  .card .status { font-size:13px; color:var(--muted); }
+  .card .status.err { color:#b91c1c; }
+  .pages { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px; padding:14px; }
+  .pages:empty { display:none; }
+  .page { text-align:center; font-size:12px; }
+  .page img { width:100%; border:1px solid var(--border); border-radius:4px; display:block; margin-bottom:4px; background:#fff; }
+  .page a { color:var(--accent); text-decoration:none; }
+  button { font:inherit; font-size:13px; padding:6px 12px; border-radius:6px; border:1px solid var(--border);
+           background:#fff; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+</style>
+</head>
+<body>
+<main>
+  <a href="../" style="display:inline-block;margin-bottom:14px;font-size:14px;color:#2563eb;text-decoration:none">&larr; Omzetje</a>
+  <h1>PDF naar JPEG</h1>
+  <p class="sub">Sleep <code>.pdf</code>-bestanden hierheen. Elke pagina wordt een JPEG. Alles gebeurt lokaal in je browser; er wordt niets geüpload.</p>
+
+  <div id="drop">
+    <strong>Sleep .pdf-bestanden hierheen</strong>
+    <span>of klik om bestanden te kiezen</span>
+    <input id="file" type="file" accept=".pdf,application/pdf" multiple hidden>
+  </div>
+
+  <div class="opts">
+    <label>Resolutie
+      <select id="dpi">
+        <option value="96">96 dpi (scherm)</option>
+        <option value="150" selected>150 dpi (normaal)</option>
+        <option value="200">200 dpi</option>
+        <option value="300">300 dpi (print)</option>
+      </select>
+    </label>
+    <label>Kwaliteit <input type="number" id="quality" min="10" max="100" value="90"> %</label>
+    <label><input type="checkbox" id="auto" checked> Direct downloaden na slepen</label>
+    <label><input type="checkbox" id="zip"> Meerdere pagina's als ZIP</label>
+  </div>
+
+  <div id="list"></div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script>
+"use strict";
+if (window.pdfjsLib)
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+
+const list = document.getElementById("list");
+function el(tag, attrs = {}, text) {
+  const e = document.createElement(tag);
+  Object.assign(e, attrs);
+  if (text != null) e.textContent = text;
+  return e;
+}
+const safe = s => s.replace(/[\\/:*?"<>|]+/g, "_");
+function download(blob, name) {
+  const a = el("a", { href: URL.createObjectURL(blob), download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+const toBlob = (canvas, q) => new Promise((res, rej) =>
+  canvas.toBlob(b => b ? res(b) : rej(new Error("Afbeelding maken mislukt (pagina te groot?).")), "image/jpeg", q));
+
+async function handleFile(file) {
+  const card = el("div", { className: "card" });
+  const top = el("div", { className: "top" });
+  const status = el("div", { className: "status" }, "Bezig met lezen…");
+  top.append(el("div", { className: "name" }, file.name), status);
+  const grid = el("div", { className: "pages" });
+  card.append(top, grid);
+  list.prepend(card);
+
+  const fail = msg => { status.textContent = "Fout: " + msg; status.classList.add("err"); };
+  if (!window.pdfjsLib) return fail("PDF-bibliotheek niet geladen (geen internet?).");
+
+  const dpi = +document.getElementById("dpi").value;
+  const quality = Math.min(100, Math.max(10, +document.getElementById("quality").value || 90)) / 100;
+  const base = safe(file.name.replace(/\.pdf$/i, "") || "document");
+
+  let pdf;
+  try {
+    pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  } catch (e) {
+    return fail(e.name === "PasswordException" ? "PDF is beveiligd met een wachtwoord." : "Geen geldige PDF (" + e.message + ").");
+  }
+
+  const n = pdf.numPages, pad = String(n).length, images = [];
+  for (let i = 1; i <= n; i++) {
+    status.textContent = `Pagina ${i} van ${n} omzetten…`;
+    try {
+      const page = await pdf.getPage(i);
+      const vp = page.getViewport({ scale: dpi / 72 });
+      const canvas = el("canvas", { width: Math.floor(vp.width), height: Math.floor(vp.height) });
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      const blob = await toBlob(canvas, quality);
+      canvas.width = canvas.height = 0;
+      page.cleanup();
+      const name = n === 1 ? `${base}.jpg` : `${base}_pagina_${String(i).padStart(pad, "0")}.jpg`;
+      images.push({ name, blob });
+      const url = URL.createObjectURL(blob);
+      const box = el("div", { className: "page" });
+      box.append(el("img", { src: url, alt: name, loading: "lazy" }), el("a", { href: url, download: name }, `Pagina ${i} ↓`));
+      grid.append(box);
+    } catch (e) {
+      return fail(`pagina ${i}: ${e.message}`);
+    }
+  }
+  pdf.destroy();
+
+  const downloadAll = async () => {
+    if (images.length > 1 && document.getElementById("zip").checked && window.JSZip) {
+      status.textContent = "ZIP maken…";
+      const zip = new JSZip();
+      images.forEach(im => zip.file(im.name, im.blob));
+      download(await zip.generateAsync({ type: "blob" }), base + ".zip");
+      status.textContent = `Klaar: ${n} pagina's opgeslagen als ${base}.zip`;
+    } else {
+      for (const im of images) { download(im.blob, im.name); await new Promise(r => setTimeout(r, 250)); }
+      status.textContent = n === 1 ? `Klaar: ${images[0].name}` : `Klaar: ${n} JPEG's opgeslagen`;
+    }
+  };
+  const btn = el("button", { className: "primary" }, n === 1 ? "Download JPEG" : `Download alle ${n}`);
+  btn.onclick = downloadAll;
+  top.append(btn);
+  status.textContent = `Klaar: ${n} pagina${n === 1 ? "" : "'s"}`;
+  if (document.getElementById("auto").checked) await downloadAll();
+}
+
+const drop = document.getElementById("drop");
+const input = document.getElementById("file");
+async function handleFiles(files) {
+  for (const f of files) {
+    if (!/\.pdf$/i.test(f.name) && f.type !== "application/pdf") {
+      const card = el("div", { className: "card" });
+      const top = el("div", { className: "top" });
+      top.append(el("div", { className: "name" }, f.name), el("div", { className: "status err" }, "Overgeslagen: geen .pdf-bestand"));
+      card.append(top); list.prepend(card);
+      continue;
+    }
+    await handleFile(f);
+  }
+}
+drop.addEventListener("click", () => input.click());
+input.addEventListener("change", () => { handleFiles([...input.files]); input.value = ""; });
+["dragenter", "dragover"].forEach(t => window.addEventListener(t, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(t => window.addEventListener(t, e => { e.preventDefault(); if (t === "drop" || e.target === drop) drop.classList.remove("over"); }));
+window.addEventListener("drop", e => { drop.classList.remove("over"); handleFiles([...e.dataTransfer.files]); });
+</script>
+</body>
+</html>

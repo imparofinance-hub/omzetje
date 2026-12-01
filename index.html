@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Omzetje – bestanden omzetten in je browser</title>
+<meta name="description" content="Gratis tools om PDF naar JPEG om te zetten, foto's te verkleinen en Outlook-mails naar PDF te zetten. Alles lokaal in je browser, er wordt niets geüpload.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232563eb'/><path d='M9 12h12l-3-3M23 20H11l3 3' stroke='white' stroke-width='2.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+<style>
+  :root { --accent:#2563eb; --border:#d4d4d8; --muted:#6b7280; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Segoe UI",Arial,sans-serif; background:#f4f4f5; color:#18181b; }
+  main { max-width:900px; margin:0 auto; padding:48px 16px 60px; }
+  header { display:flex; align-items:center; gap:14px; margin-bottom:6px; }
+  header svg { width:48px; height:48px; flex:none; }
+  h1 { font-size:32px; margin:0; letter-spacing:-.5px; }
+  p.sub { color:var(--muted); margin:0 0 32px; font-size:16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:16px; }
+  a.tool { display:block; background:#fff; border:1px solid var(--border); border-radius:12px; padding:22px;
+           color:inherit; text-decoration:none; transition:.15s; }
+  a.tool:hover { border-color:var(--accent); box-shadow:0 4px 14px rgba(37,99,235,.12); transform:translateY(-2px); }
+  a.tool .ic { font-size:30px; margin-bottom:10px; }
+  a.tool h2 { font-size:18px; margin:0 0 6px; }
+  a.tool p { margin:0; color:var(--muted); font-size:14px; line-height:1.45; }
+  .privacy { margin-top:32px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:10px; padding:14px 16px;
+             font-size:14px; color:#1e3a8a; }
+  footer { margin-top:40px; color:var(--muted); font-size:13px; text-align:center; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#2563eb"/><path d="M9 12h12l-3-3M23 20H11l3 3" stroke="#fff" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <h1>Omzetje</h1>
+  </header>
+  <p class="sub">Snel bestanden omzetten en verkleinen, gewoon in je browser.</p>
+
+  <div class="grid">
+    <a class="tool" href="pdf-naar-jpeg/">
+      <div class="ic">📄→🖼️</div>
+      <h2>PDF naar JPEG</h2>
+      <p>Zet elke pagina van een PDF om naar een losse JPEG-afbeelding.</p>
+    </a>
+    <a class="tool" href="jpeg-comprimeren/">
+      <div class="ic">🗜️</div>
+      <h2>JPEG comprimeren</h2>
+      <p>Maak foto's en afbeeldingen kleiner, bijvoorbeeld onder de 200 KB.</p>
+    </a>
+    <a class="tool" href="msg-naar-pdf/">
+      <div class="ic">✉️→📄</div>
+      <h2>MSG naar PDF</h2>
+      <p>Zet Outlook-mails (.msg) om naar PDF, inclusief bijlagen.</p>
+    </a>
+    <a class="tool" href="parodontogram/">
+      <div class="ic">🦷</div>
+      <h2>Parodontogram uitlezen</h2>
+      <p>Lees een screenshot van een parodontogram uit en maak er een verslag van.</p>
+    </a>
+  </div>
+
+  <div class="privacy">🔒 <strong>Je bestanden blijven bij jou.</strong> Alles gebeurt op je eigen computer; er wordt niets naar een server gestuurd.</div>
+
+  <footer>Omzetje</footer>
+</main>
+</body>
+</html>

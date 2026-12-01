@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parodontogram uitlezen</title>
+<style>
+  :root { --bg:#f4f6f8; --card:#fff; --text:#18222b; --muted:#5f6d78; --line:#d5dde3; --accent:#0e7482;
+          --red:#d32f2f; --orange:#ef8a17; --green:#5cae3a; --flag:#fff1b8; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#10171b; --card:#18232a; --text:#e5edf0; --muted:#92a5ae;
+          --line:#2a3a43; --accent:#4fbccb; --flag:#5b4a12; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Segoe UI",Arial,sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:1100px; margin:0 auto; padding:24px 16px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  h2 { font-size:17px; margin:0 0 10px; }
+  p.sub { color:var(--muted); margin:0 0 18px; font-size:14px; }
+  #drop { border:2px dashed var(--line); border-radius:12px; background:var(--card); padding:36px 20px; text-align:center; cursor:pointer; }
+  #drop.over { border-color:var(--accent); }
+  #drop strong { font-size:17px; display:block; margin-bottom:6px; }
+  #drop span { color:var(--muted); font-size:14px; }
+  #status { margin:12px 2px; font-size:14px; color:var(--muted); min-height:20px; }
+  #status.err { color:var(--red); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:18px; }
+  #preview { max-width:100%; border:1px solid var(--line); border-radius:6px; display:block; }
+  #summary { white-space:pre-wrap; font:14px/1.55 Consolas,"Courier New",monospace; margin:0; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
+  button { font:inherit; font-size:13px; padding:6px 12px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--text); cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .tablewrap { overflow-x:auto; }
+  table { border-collapse:collapse; font-size:13px; }
+  th, td { border:1px solid var(--line); padding:3px 5px; text-align:center; }
+  th { background:var(--bg); font-weight:600; }
+  td.el { font-weight:700; }
+  td input[type=text] { width:30px; text-align:center; font:inherit; border:1px solid var(--line); border-radius:4px; padding:2px; background:var(--card); color:var(--text); }
+  td input.flag { background:var(--flag); border-color:var(--orange); }
+  td input.deep { color:var(--red); font-weight:700; }
+  .legend { font-size:13px; color:var(--muted); margin-top:8px; }
+  .legend span { display:inline-block; width:12px; height:12px; vertical-align:-2px; border-radius:2px; margin:0 4px 0 10px; }
+  [hidden] { display:none !important; }
+  #report { font:15px/1.5 Arial,sans-serif; }
+  #report p { margin:0 0 2px; font-weight:700; }
+  #report ul { margin:0; padding:0; list-style:none; }
+  #report li { padding-left:22px; text-indent:-22px; }
+  #report li::before { content:"–"; display:inline-block; width:22px; text-indent:0; }
+  details.extra { margin-top:14px; border-top:1px solid var(--line); padding-top:10px; }
+  details summary { cursor:pointer; font-size:14px; color:var(--accent); }
+  .fields { display:flex; flex-direction:column; gap:8px; margin-top:10px; font-size:14px; }
+  .fields input[type=text], .fields select, .fields textarea { font:inherit; color:var(--text); background:var(--card);
+          border:1px solid var(--line); border-radius:5px; padding:3px 6px; }
+  .fields .wide { width:280px; max-width:100%; }
+  .fields .els { width:150px; }
+  .fields .col { display:flex; flex-direction:column; gap:4px; }
+  .fields textarea { width:100%; resize:vertical; }
+</style>
+</head>
+<body>
+<main>
+  <a href="../" style="display:inline-block;margin-bottom:14px;font-size:14px;color:#2563eb;text-decoration:none">&larr; Omzetje</a>
+  <h1>Parodontogram uitlezen</h1>
+  <p class="sub">Plak een screenshot van het parodontogram (Ctrl+V), of sleep het bestand hierheen. De afbeelding wordt alleen in je eigen browser verwerkt en niet geüpload.</p>
+
+  <div id="drop">
+    <strong>Plak (Ctrl+V) of sleep een screenshot hierheen</strong>
+    <span>of klik om een afbeelding te kiezen</span>
+    <input id="file" type="file" accept="image/*" hidden>
+  </div>
+  <div id="status"></div>
+
+  <div id="out" hidden>
+    <div class="card">
+      <div class="row"><h2 style="margin:0;flex:1">Verslag</h2><button class="primary" id="copy">Kopieer verslag</button></div>
+      <div id="report"></div>
+      <details class="extra">
+        <summary>Aanvullen (niet af te lezen uit het parodontogram)</summary>
+        <div class="fields">
+          <label><input type="checkbox" id="fPlaque"> Plaque <input type="text" id="fPlaqueTxt" value="m.n. interdentaal en cervicaal" class="wide"></label>
+          <label><input type="checkbox" id="fTandsteen"> <input type="text" id="fTandsteenTxt" value="Subgingivaal tandsteen" class="wide"></label>
+          <label><input type="checkbox" id="fDeep" checked> Regel met pockets ≥ 6 mm per element toevoegen</label>
+          <label class="col">Overige bevindingen (één per regel)
+            <textarea id="fExtra" rows="4" placeholder="Plaqueretentie bevorderende tandstand ter plaatse van het onderfront&#10;Palatumbeet, dekbeet en klasse II Angle-malocclusie"></textarea></label>
+        </div>
+      </details>
+    </div>
+    <div class="card">
+      <details>
+        <summary><strong>Cijfermatige samenvatting</strong></summary>
+        <pre id="summary" style="margin-top:10px"></pre>
+      </details>
+    </div>
+    <div class="card">
+      <h2>Uitgelezen waarden (controleer en verbeter waar nodig)</h2>
+      <div class="tablewrap"><table id="tbl"></table></div>
+      <div class="legend">Geel = waarde past niet bij de kleur van het balkje of ontbreekt; controleer met het origineel.
+        Rood vet = pocket ≥ 6 mm.</div>
+    </div>
+    <div class="card">
+      <h2>Screenshot</h2>
+      <img id="preview" alt="Ingelezen screenshot">
+    </div>
+  </div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const UPPER = [18,17,16,15,14,13,12,11,21,22,23,24,25,26,27,28];
+const LOWER = [48,47,46,45,44,43,42,41,31,32,33,34,35,36,37,38];
+const FDI = new Set([...UPPER, ...LOWER]);
+let teeth = {};        // n -> { jaw, sides:[{name, pocket[3], lg[3], bleed[3], bar[3]}] }
+let detected = [];     // alle gevonden elementnummers
+let ocrWorker = null, digitWorker = null;
+let mobJobs = [];      // uitsneden rechtsboven in het icoontje, voor het mobiliteitscijfer
+
+function setStatus(t, err) { $("status").textContent = t; $("status").classList.toggle("err", !!err); }
+const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : 0; };
+
+/* ---------- Invoer ---------- */
+$("drop").onclick = () => $("file").click();
+$("file").onchange = () => { if ($("file").files[0]) run($("file").files[0]); $("file").value = ""; };
+window.addEventListener("paste", e => {
+  const item = [...(e.clipboardData || {}).items || []].find(i => i.type.startsWith("image/"));
+  if (item) run(item.getAsFile());
+});
+["dragenter","dragover"].forEach(t => window.addEventListener(t, e => { e.preventDefault(); $("drop").classList.add("over"); }));
+window.addEventListener("dragleave", e => { if (!e.relatedTarget) $("drop").classList.remove("over"); });
+window.addEventListener("drop", e => { e.preventDefault(); $("drop").classList.remove("over"); const f = e.dataTransfer.files[0]; if (f) run(f); });
+
+/* ---------- Hoofdroutine ---------- */
+async function run(file) {
+  try {
+    if (!window.Tesseract) throw new Error("De tekstherkenning kon niet laden. Controleer je internetverbinding en herlaad de pagina.");
+    setStatus("Afbeelding laden…");
+    const url = URL.createObjectURL(file);
+    const img = new Image(); img.src = url; await img.decode();
+    $("preview").src = url;
+
+    const W = img.naturalWidth, H = img.naturalHeight;
+    const base = document.createElement("canvas"); base.width = W; base.height = H;
+    const bctx = base.getContext("2d", { willReadFrequently: true });
+    bctx.drawImage(img, 0, 0);
+    const px = bctx.getImageData(0, 0, W, H).data;
+
+    const scale = W < 2200 ? 2 : 1;
+    const big = document.createElement("canvas"); big.width = W * scale; big.height = H * scale;
+    const gctx = big.getContext("2d"); gctx.imageSmoothingQuality = "high"; gctx.drawImage(img, 0, 0, big.width, big.height);
+
+    setStatus("Tekst herkennen… (de eerste keer duurt dit even)");
+    if (!ocrWorker) {
+      ocrWorker = await Tesseract.createWorker("eng");
+      await ocrWorker.setParameters({ tessedit_pageseg_mode: "11" });
+    }
+    const { data } = await ocrWorker.recognize(big);
+    const words = (data.words || []).map(w => ({
+      t: w.text.trim(), x0: w.bbox.x0 / scale, x1: w.bbox.x1 / scale, y0: w.bbox.y0 / scale, y1: w.bbox.y1 / scale
+    })).filter(w => w.t).map(w => ({ ...w, cx: (w.x0 + w.x1) / 2, cy: (w.y0 + w.y1) / 2 }));
+
+    setStatus("Waarden uitlezen…");
+    parse(words, px, W, H);
+    setStatus("Mobiliteit uitlezen…");
+    await readMobility(base);
+    buildTable(); update();
+    $("out").hidden = false;
+    const n = Object.keys(teeth).length;
+    setStatus(n ? `Klaar: ${n} gemeten elementen gevonden. Controleer de gele vakjes.` :
+      "Geen meetwaarden gevonden. Is dit een screenshot van het volledige parodontogram?", !n);
+  } catch (e) {
+    console.error(e);
+    setStatus("Fout: " + (e.message || e), true);
+  }
+}
+
+/* ---------- Uitlezen ---------- */
+function parse(words, px, W, H) {
+  teeth = {}; detected = []; mobJobs = [];
+  const clean = s => s.replace(/[^A-Za-z0-9]/g, "");
+  const labels = words.filter(w => /^[A-Za-z]+$/.test(clean(w.t)));
+  const isWord = (w, re) => re.test(clean(w.t));
+
+  // Elementrijen: de woorden "Element" bovenaan en onderaan
+  let elemRows = labels.filter(w => isWord(w, /^element$/i)).map(w => w.cy).sort((a, b) => a - b);
+  const twoDigit = words.filter(w => /^\d{2}$/.test(clean(w.t)) && FDI.has(+clean(w.t)));
+  if (elemRows.length < 2) {   // terugval: rijen met de meeste elementnummers
+    const ys = twoDigit.map(w => w.cy).sort((a, b) => a - b);
+    elemRows = [ys[0], ys[ys.length - 1]];
+  }
+  const topY = elemRows[0], botY = elemRows[elemRows.length - 1], midY = (topY + botY) / 2;
+  const pick = (y, list) => twoDigit.filter(w => Math.abs(w.cy - y) < 14 && list.includes(+clean(w.t)))
+                                    .map(w => ({ n: +clean(w.t), x: w.cx }));
+  const upperEl = pick(topY, UPPER), lowerEl = pick(botY, LOWER);
+  detected = [...upperEl, ...lowerEl].map(e => e.n);
+  if (upperEl.length + lowerEl.length < 3) throw new Error("De elementnummers (18 … 48) zijn niet herkend.");
+
+  const xs = [...upperEl, ...lowerEl].map(e => e.x).sort((a, b) => a - b);
+  const gaps = []; for (let i = 1; i < xs.length; i++) if (xs[i] - xs[i - 1] > 20) gaps.push(xs[i] - xs[i - 1]);
+  const colW = Math.min(...gaps.filter(g => g < median(gaps) * 1.3));
+
+  // Cijfers, ook als de herkenning "7 7 7" als "777" leest
+  const elemY = y => Math.abs(y - topY) < 14 || Math.abs(y - botY) < 14;
+  const digits = [];
+  words.forEach(w => {
+    const s = clean(w.t);
+    if (!/^\d+$/.test(s) || elemY(w.cy)) return;
+    const step = (w.x1 - w.x0) / s.length;
+    [...s].forEach((ch, i) => digits.push({ v: +ch, x: w.x0 + (i + 0.5) * step, y: w.cy }));
+  });
+
+  const pockets = labels.filter(w => isWord(w, /^pocket$/i)).sort((a, b) => a.cy - b.cy);
+  const lgs = labels.filter(w => isWord(w, /^(lg|l6|1g)$/i));
+  const rowTol = 10;
+
+  const slotOf = (elems, x) => {
+    let best = null;
+    for (const e of elems) { const dx = x - e.x; if (Math.abs(dx) < colW * 0.55 && (!best || Math.abs(dx) < Math.abs(best.dx))) best = { n: e.n, dx }; }
+    if (!best) return null;
+    return { n: best.n, s: best.dx < -colW / 6 ? 0 : best.dx > colW / 6 ? 2 : 1, x: best.n && elems.find(e => e.n === best.n).x };
+  };
+  const slotX = (ex, s) => ex + (s - 1) * colW / 3;
+
+  // Kleur van een pixelgebied tellen
+  const colorAt = (x0, x1, y0, y1) => {
+    const c = { red: 0, orange: 0, green: 0 };
+    for (let y = Math.max(0, Math.round(y0)); y < Math.min(H, Math.round(y1)); y++)
+      for (let x = Math.max(0, Math.round(x0)); x < Math.min(W, Math.round(x1)); x++) {
+        const i = (y * W + x) * 4, r = px[i], g = px[i + 1], b = px[i + 2];
+        if (r > 190 && g < 110 && b < 110) c.red++;
+        else if (r > 200 && g > 110 && g < 200 && b < 90) c.orange++;
+        else if (g > 140 && r < 180 && b < 130 && g - r > 30) c.green++;
+      }
+    return c;
+  };
+
+  const sideCount = { upper: 0, lower: 0 };
+  const jawRows = {};
+  for (const p of pockets) {
+    const jaw = p.cy < midY ? "upper" : "lower";
+    const elems = jaw === "upper" ? upperEl : lowerEl;
+    const sameJaw = lgs.filter(l => (l.cy < midY) === (jaw === "upper"));
+    if (!sameJaw.length) continue;
+    const lg = sameJaw.reduce((a, b) => Math.abs(b.cy - p.cy) < Math.abs(a.cy - p.cy) ? b : a);
+    const idx = sideCount[jaw]++;
+    const name = jaw === "upper" ? (idx === 0 ? "buccaal" : "palatinaal") : (idx === 0 ? "linguaal" : "buccaal");
+    const dir = Math.sign(p.cy - lg.cy);
+    (jawRows[jaw] = jawRows[jaw] || []).push({ py: p.cy, ly: lg.cy });
+
+    const rowVals = y => {
+      const out = {};
+      digits.filter(d => Math.abs(d.y - y) < rowTol).sort((a, b) => a.x - b.x).forEach(d => {
+        const sl = slotOf(elems, d.x); if (!sl) return;
+        const arr = (out[sl.n] = out[sl.n] || [null, null, null]);
+        // Twee cijfers in hetzelfde vakje (bijv. "1" en "0") = één getal van twee cijfers (10)
+        arr[sl.s] = arr[sl.s] != null && arr[sl.s] < 10 ? arr[sl.s] * 10 + d.v : d.v;
+      });
+      return out;
+    };
+    const pv = rowVals(p.cy), lv = rowVals(lg.cy);
+
+    for (const e of elems) {
+      const pocket = pv[e.n] || [null, null, null];
+      const bleed = [0, 1, 2].map(s => {
+        const x = slotX(e.x, s), y0 = Math.min(p.cy, lg.cy) + 7, y1 = Math.max(p.cy, lg.cy) - 7;
+        return colorAt(x - colW / 9, x + colW / 9, y0, y1).red > 6;
+      });
+      const bar = [0, 1, 2].map(s => {
+        const x = slotX(e.x, s), a = p.cy + dir * 12, b = p.cy + dir * 55;
+        const c = colorAt(x - colW / 9, x + colW / 9, Math.min(a, b), Math.max(a, b));
+        const best = Object.entries(c).sort((u, v) => v[1] - u[1])[0];
+        return best[1] > 8 ? best[0] : null;
+      });
+      if (pocket.every(v => v == null) && bar.every(v => v == null)) continue;
+      const t = teeth[e.n] = teeth[e.n] || { jaw, sides: [] };
+      t.sides.push({ name, pocket, lg: lv[e.n] || [0, 0, 0], bleed, bar });
+    }
+  }
+
+  /* Furcatie: gekleurde lijn in het icoontje in de rij "Furcaties / Mobiliteit / Wortels".
+     rood = graad I, blauw = graad II, zwart = graad III. */
+  const lineColors = (x0, x1, y0, y1) => {
+    const c = { red: 0, blue: 0, black: 0 };
+    for (let y = Math.max(0, Math.round(y0)); y < Math.min(H, Math.round(y1)); y++)
+      for (let x = Math.max(0, Math.round(x0)); x < Math.min(W, Math.round(x1)); x++) {
+        const i = (y * W + x) * 4, r = px[i], g = px[i + 1], b = px[i + 2];
+        // Ruimere grenzen: dunne lijnen zijn aan de randen lichter (anti-aliasing).
+        // Rood: duidelijk roder dan groen/blauw, en groen ≈ blauw (sluit oranje uit).
+        if (r > 160 && r - g > 60 && r - b > 60 && Math.abs(g - b) < 50) c.red++;
+        else if (b > 120 && b - r > 50 && b - g > 25) c.blue++;
+        else if (r < 70 && g < 70 && b < 70) c.black++;
+      }
+    return c;
+  };
+  for (const jaw of ["upper", "lower"]) {
+    const rows = jawRows[jaw];
+    if (!rows || !rows.length) continue;
+    const half = Math.max(8, 0.35 * Math.abs(rows[0].py - rows[0].ly));
+    const lab = labels.find(w => /^mobilit/i.test(clean(w.t)) && (w.cy < midY) === (jaw === "upper"));
+    const y = lab ? lab.cy : rows.length > 1 ? (rows[0].py + rows[1].py) / 2 : null;
+    if (y == null) continue;
+    for (const e of (jaw === "upper" ? upperEl : lowerEl)) {
+      if (!teeth[e.n]) continue;
+      const c = lineColors(e.x - colW * 0.35, e.x + colW * 0.35, y - half, y + half);
+      teeth[e.n].furc = c.black > 4 ? 3 : c.blue > 4 ? 2 : c.red > 4 ? 1 : 0;
+      // Mobiliteit: klein cijfer rechtsboven in hetzelfde icoontje
+      mobJobs.push({ n: e.n, x0: e.x + colW * 0.08, x1: e.x + colW * 0.5, y0: y - half * 1.5, y1: y - half * 0.35 });
+    }
+  }
+}
+
+/* ---------- Mobiliteit: cijfer rechtsboven in het icoontje (1 = graad I, 2 = graad II, ...) ---------- */
+async function readMobility(base) {
+  const ctx = base.getContext("2d", { willReadFrequently: true });
+  for (const j of mobJobs) {
+    const t = teeth[j.n]; if (!t) continue;
+    t.mob = 0; t.mobUnsure = false;
+    const x0 = Math.max(0, Math.round(j.x0)), y0 = Math.max(0, Math.round(j.y0));
+    const w = Math.min(base.width - x0, Math.round(j.x1 - j.x0)), h = Math.min(base.height - y0, Math.round(j.y1 - j.y0));
+    if (w < 3 || h < 3) continue;
+    const d = ctx.getImageData(x0, y0, w, h).data;
+    let dark = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] < 110 && d[i + 1] < 110 && d[i + 2] < 110) dark++;
+    if (dark < 4) continue;               // geen cijfer in de hoek: geen mobiliteit
+    if (!digitWorker) {
+      digitWorker = await Tesseract.createWorker("eng");
+      await digitWorker.setParameters({ tessedit_char_whitelist: "0123456789", tessedit_pageseg_mode: "10" });
+    }
+    const z = 6, pad = 24, c = document.createElement("canvas");
+    c.width = w * z + pad * 2; c.height = h * z + pad * 2;
+    const cc = c.getContext("2d");
+    cc.fillStyle = "#fff"; cc.fillRect(0, 0, c.width, c.height);
+    cc.imageSmoothingQuality = "high";
+    cc.drawImage(base, x0, y0, w, h, pad, pad, w * z, h * z);
+    const { data } = await digitWorker.recognize(c);
+    const m = (data.text || "").match(/[1-4]/);
+    if (m) t.mob = +m[0]; else t.mobUnsure = true;   // wel iets zichtbaar, maar niet herkend
+  }
+}
+
+/* ---------- Tabel ---------- */
+const order = () => [...UPPER, ...LOWER].filter(n => teeth[n]);
+const barFor = v => v == null ? null : v >= 6 ? "red" : v >= 4 ? "orange" : "green";
+
+function buildTable() {
+  const t = $("tbl");
+  t.innerHTML = "<tr><th>Element</th><th>Furcatie</th><th>Mobiliteit</th><th>Zijde</th><th colspan=3>Pocket (mm)</th><th colspan=3>LG / recessie</th><th colspan=3>Bloeding</th></tr>";
+  for (const n of order()) {
+    teeth[n].sides.forEach((sd, si) => {
+      const tr = document.createElement("tr");
+      if (si === 0) {
+        const td = document.createElement("td"); td.className = "el"; td.rowSpan = teeth[n].sides.length; td.textContent = n; tr.append(td);
+        const fd = document.createElement("td"); fd.rowSpan = teeth[n].sides.length;
+        const sel = document.createElement("select");
+        ["–", "I", "II", "III"].forEach((t, g) => sel.add(new Option(t, g)));
+        sel.value = teeth[n].furc || 0;
+        sel.onchange = () => { teeth[n].furc = +sel.value; update(); };
+        fd.append(sel); tr.append(fd);
+        const md = document.createElement("td"); md.rowSpan = teeth[n].sides.length;
+        const ms = document.createElement("select");
+        ["–", "1", "2", "3", "4"].forEach((t, g) => ms.add(new Option(t, g)));
+        ms.value = teeth[n].mob || 0;
+        if (teeth[n].mobUnsure) { ms.style.background = "var(--flag)"; ms.title = "Cijfer niet herkend: controleer"; }
+        ms.onchange = () => { teeth[n].mob = +ms.value; teeth[n].mobUnsure = false; ms.style.background = ""; update(); };
+        md.append(ms); tr.append(md);
+      }
+      const z = document.createElement("td"); z.textContent = sd.name; tr.append(z);
+      const num = (arr, i, isPocket) => {
+        const td = document.createElement("td"), inp = document.createElement("input");
+        inp.type = "text"; inp.inputMode = "numeric"; inp.maxLength = 2; inp.value = arr[i] == null ? "" : arr[i];
+        const mark = () => {
+          if (!isPocket) return;
+          inp.classList.toggle("deep", arr[i] >= 6);
+          inp.classList.toggle("flag", sd.bar[i] != null ? barFor(arr[i]) !== sd.bar[i] : arr[i] == null);
+        };
+        inp.oninput = () => { const v = inp.value.trim(); arr[i] = v === "" ? null : +v; mark(); update(); };
+        mark(); td.append(inp); return td;
+      };
+      [0,1,2].forEach(i => tr.append(num(sd.pocket, i, true)));
+      [0,1,2].forEach(i => tr.append(num(sd.lg, i, false)));
+      [0,1,2].forEach(i => {
+        const td = document.createElement("td"), cb = document.createElement("input");
+        cb.type = "checkbox"; cb.checked = sd.bleed[i]; cb.onchange = () => { sd.bleed[i] = cb.checked; update(); };
+        td.append(cb); tr.append(td);
+      });
+      t.append(tr);
+    });
+  }
+}
+
+/* ---------- Samenvatting ---------- */
+function update() {
+  const ns = order();
+  let all = [], bleedN = 0, bleedTot = 0, deep = [], rec = [], maxV = 0, maxAt = [];
+  for (const n of ns) {
+    const parts = [];
+    let toothDeep = false;
+    for (const sd of teeth[n].sides) {
+      sd.pocket.forEach((v, i) => {
+        if (v == null) return;
+        all.push(v);
+        if (v >= 6) toothDeep = true;
+        if (v > maxV) { maxV = v; maxAt = []; }
+        if (v === maxV) maxAt.push(`${n} ${sd.name}`);
+      });
+      sd.bleed.forEach((b, i) => { if (sd.pocket[i] != null) { bleedTot++; if (b) bleedN++; } });
+      parts.push(`${sd.name} ${sd.pocket.map(v => v == null ? "·" : v).join("-")}`);
+      if (sd.lg.some(v => v > 0)) rec.push(`${n} ${sd.name} (${sd.lg.join("-")})`);
+    }
+    if (toothDeep) deep.push(`  ${n}: ${parts.join("; ")}`);
+  }
+  const N = all.length, pct = x => N ? Math.round(x / N * 100) + "%" : "-";
+  const a = all.filter(v => v <= 3).length, b = all.filter(v => v >= 4 && v <= 5).length, c = all.filter(v => v >= 6).length;
+  const avg = N ? (all.reduce((s, v) => s + v, 0) / N).toFixed(1).replace(".", ",") : "-";
+  const missing = detected.filter(n => !teeth[n]).sort((x, y) => [...UPPER, ...LOWER].indexOf(x) - [...UPPER, ...LOWER].indexOf(y));
+  const jawOf = list => ({ boven: list.filter(n => UPPER.includes(n)), onder: list.filter(n => LOWER.includes(n)) });
+  const gm = jawOf(ns), nm = jawOf(missing);
+
+  const lines = [
+    "PARODONTOGRAM – SAMENVATTING",
+    "",
+    `Gemeten elementen: ${ns.length} (${N} meetpunten)`,
+    gm.boven.length ? `  Bovenkaak: ${gm.boven.join(", ")}` : "  Bovenkaak: geen metingen",
+    gm.onder.length ? `  Onderkaak: ${gm.onder.join(", ")}` : "  Onderkaak: geen metingen",
+    `Niet gemeten / ontbrekend: ${missing.length ? [...nm.boven, ...nm.onder].join(", ") : "-"}`,
+    "",
+    "Pocketdiepte:",
+    `  ≤ 3 mm : ${a} (${pct(a)})`,
+    `  4–5 mm : ${b} (${pct(b)})`,
+    `  ≥ 6 mm : ${c} (${pct(c)})`,
+    `  Gemiddeld: ${avg} mm`,
+    `  Diepste pocket: ${maxV || "-"} mm${maxAt.length ? " (" + [...new Set(maxAt)].join(", ") + ")" : ""}`,
+    "",
+    `Bloeding bij sonderen: ${bleedN} van ${bleedTot} punten (${bleedTot ? Math.round(bleedN / bleedTot * 100) : 0}%)`,
+    "",
+    "Elementen met pockets ≥ 6 mm:",
+    ...(deep.length ? deep : ["  geen"]),
+    "",
+    `Recessie (LG > 0): ${rec.length ? rec.join("; ") : "geen"}`,
+    "",
+    "Automatisch uitgelezen uit een screenshot. Controleer de waarden met het origineel."
+  ];
+  $("summary").textContent = lines.join("\n");
+  buildReport();
+}
+
+/* ---------- Verslag in de stijl "Het intra-oraal onderzoek toonde:" ---------- */
+const elList = s => [...new Set((s.match(/\d{2}/g) || []).map(Number))].filter(n => FDI.has(n)).sort((a, b) => a - b);
+const nlJoin = a => a.length <= 1 ? a.join("") : a.slice(0, -1).join(", ") + " en " + a[a.length - 1];
+const range = (lo, hi, unit) => lo === hi ? `van ${lo} ${unit}` : `van ${lo} tot ${hi} ${unit}`;
+let reportLines = [];
+
+function buildReport() {
+  const ns = order();
+  const pockets = [], lgs = [], deepEls = [];
+  let bl = 0, blTot = 0;
+  for (const n of ns) for (const sd of teeth[n].sides) {
+    sd.pocket.forEach((v, i) => {
+      if (v == null) return;
+      pockets.push(v); blTot++; if (sd.bleed[i]) bl++;
+      if (v >= 6 && !deepEls.includes(n)) deepEls.push(n);
+    });
+    sd.lg.forEach(v => { if (v > 0) lgs.push(v); });
+  }
+  const L = [];
+  if ($("fPlaque").checked) L.push(("Plaque " + $("fPlaqueTxt").value.trim()).trim());
+  if ($("fTandsteen").checked && $("fTandsteenTxt").value.trim()) L.push($("fTandsteenTxt").value.trim());
+
+  const deep4 = pockets.filter(v => v >= 4);
+  if (deep4.length) L.push(`Pocketing met sondeerdieptes ${range(Math.min(...deep4), Math.max(...deep4), "mm")} (zie parodontiumstatus)`);
+  else if (pockets.length) L.push("Geen pocketing (sondeerdieptes tot 3 mm)");
+  if ($("fDeep").checked && deepEls.length)
+    L.push(`Sondeerdieptes van 6 mm of meer ter plaatse van de ${nlJoin(deepEls.sort((a, b) => a - b))}`);
+
+  if (lgs.length) L.push(`${lgs.length === 1 ? "Recessie" : "Recessies"} ${range(Math.min(...lgs), Math.max(...lgs), "mm")}`);
+  else if (pockets.length) L.push("Geen recessies");
+
+  if (blTot) L.push(`Bloeding bij sonderen ${Math.round(bl / blTot * 100)}%`);
+
+  const ROMAN = ["", "I", "II", "III"];
+  const furcParts = [3, 2, 1].map(g => {
+    const els = ns.filter(n => teeth[n].furc === g).sort((a, b) => a - b);
+    return els.length ? `${nlJoin(els)} (graad ${ROMAN[g]})` : null;
+  }).filter(Boolean);
+  if (furcParts.length) L.push(`Furcatie voelbaar ter plaatse van de ${furcParts.join("; ")}`);
+  const mobParts = [4, 3, 2, 1].map(g => {
+    const els = ns.filter(n => teeth[n].mob === g).sort((a, b) => a - b);
+    return els.length ? `${nlJoin(els)} (graad ${ROMAN[g] || g})` : null;
+  }).filter(Boolean);
+  if (mobParts.length) L.push(`Mobiliteit ter plaatse van de ${mobParts.join("; ")}`);
+
+  $("fExtra").value.split("\n").map(s => s.trim()).filter(Boolean).forEach(s => L.push(s));
+
+  reportLines = L;
+  const r = $("report"); r.textContent = "";
+  const p = document.createElement("p"); p.textContent = "Het intra-oraal onderzoek toonde:";
+  const ul = document.createElement("ul");
+  L.forEach(t => { const li = document.createElement("li"); li.textContent = t; ul.append(li); });
+  r.append(p, ul);
+}
+document.querySelectorAll(".fields input, .fields select, .fields textarea").forEach(el =>
+  el.addEventListener(el.type === "checkbox" || el.tagName === "SELECT" ? "change" : "input", () => { if (Object.keys(teeth).length) buildReport(); }));
+
+$("copy").onclick = async () => {
+  const esc = s => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  const plain = "Het intra-oraal onderzoek toonde:\n" + reportLines.map(t => "–\t" + t).join("\n");
+  const html = `<p style="margin:0;font-family:Arial;font-size:10pt"><b>Het intra-oraal onderzoek toonde:</b></p>` +
+    reportLines.map(t => `<p style="margin:0 0 0 18pt;text-indent:-18pt;font-family:Arial;font-size:10pt">–&nbsp;&nbsp;&nbsp;&nbsp;${esc(t)}</p>`).join("");
+  try {
+    if (window.ClipboardItem) await navigator.clipboard.write([new ClipboardItem({
+      "text/html": new Blob([html], { type: "text/html" }), "text/plain": new Blob([plain], { type: "text/plain" }) })]);
+    else await navigator.clipboard.writeText(plain);
+    $("copy").textContent = "Gekopieerd";
+  } catch {
+    const r = document.createRange(); r.selectNodeContents($("report")); getSelection().removeAllRanges(); getSelection().addRange(r);
+    $("copy").textContent = "Druk Ctrl+C";
+  }
+  setTimeout(() => $("copy").textContent = "Kopieer verslag", 2000);
+};
+</script>
+</body>
+</html>

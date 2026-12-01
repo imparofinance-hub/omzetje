@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MSG naar PDF</title>
+<style>
+  :root { --accent:#2563eb; --border:#d4d4d8; --muted:#6b7280; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Segoe UI",Arial,sans-serif; background:#f4f4f5; color:#18181b; }
+  main { max-width:900px; margin:0 auto; padding:24px 16px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  p.sub { color:var(--muted); margin:0 0 18px; font-size:14px; }
+  #drop { border:2px dashed var(--border); border-radius:12px; background:#fff; padding:44px 20px;
+          text-align:center; cursor:pointer; transition:.15s; }
+  #drop.over { border-color:var(--accent); background:#eff6ff; }
+  #drop strong { font-size:17px; display:block; margin-bottom:6px; }
+  #drop span { color:var(--muted); font-size:14px; }
+  .opts { margin:12px 2px 20px; font-size:14px; color:#3f3f46; display:flex; gap:18px; flex-wrap:wrap; }
+  .card { background:#fff; border:1px solid var(--border); border-radius:10px; margin-bottom:18px; overflow:hidden; }
+  .card .top { padding:12px 14px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; border-bottom:1px solid var(--border); }
+  .card .name { font-weight:600; flex:1; min-width:200px; word-break:break-all; }
+  .card .status { font-size:13px; color:var(--muted); }
+  .card .status.err { color:#b91c1c; }
+  .card .atts { padding:8px 14px; font-size:13px; border-bottom:1px solid var(--border); }
+  .card .atts a { margin-right:12px; }
+  button { font:inherit; font-size:13px; padding:6px 12px; border-radius:6px; border:1px solid var(--border);
+           background:#fff; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  iframe { width:100%; border:0; display:block; background:#fff; min-height:200px; }
+</style>
+</head>
+<body>
+<main>
+  <a href="../" style="display:inline-block;margin-bottom:14px;font-size:14px;color:#2563eb;text-decoration:none">&larr; Omzetje</a>
+  <h1>MSG naar PDF</h1>
+  <p class="sub">Sleep Outlook <code>.msg</code>-bestanden hierheen. Alles gebeurt lokaal in je browser; er wordt niets geüpload.</p>
+
+  <div id="drop">
+    <strong>Sleep .msg-bestanden hierheen</strong>
+    <span>of klik om bestanden te kiezen</span>
+    <input id="file" type="file" accept=".msg" multiple hidden>
+  </div>
+
+  <div class="opts">
+    <label><input type="checkbox" id="auto" checked> PDF direct downloaden na slepen</label>
+    <label><input type="checkbox" id="remote" checked> Externe afbeeldingen laden</label>
+  </div>
+
+  <div id="list"></div>
+</main>
+
+<script>
+"use strict";
+const PDF_LIB = "https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.1/dist/html2pdf.bundle.min.js";
+const END = 0xFFFFFFFA;
+
+/* ---------- Compound File Binary (OLE) lezer ---------- */
+function readCFB(buf) {
+  const dv = new DataView(buf), u8 = new Uint8Array(buf);
+  if (dv.getUint32(0, true) !== 0xE011CFD0 || dv.getUint32(4, true) !== 0xE11AB1A1)
+    throw new Error("Dit is geen geldig Outlook .msg-bestand.");
+  const ss = 1 << dv.getUint16(30, true);
+  const mss = 1 << dv.getUint16(32, true);
+  const dirStart = dv.getUint32(48, true);
+  const cutoff = dv.getUint32(56, true);
+  const miniFatStart = dv.getUint32(60, true);
+  const difatStart = dv.getUint32(68, true);
+  const off = s => (s + 1) * ss;
+
+  const fatSectors = [];
+  for (let i = 0; i < 109; i++) { const s = dv.getUint32(76 + i * 4, true); if (s < END) fatSectors.push(s); }
+  let d = difatStart, guard = 0;
+  while (d < END && guard++ < 100000 && off(d) + ss <= u8.length) {
+    const per = ss / 4 - 1;
+    for (let i = 0; i < per; i++) { const s = dv.getUint32(off(d) + i * 4, true); if (s < END) fatSectors.push(s); }
+    d = dv.getUint32(off(d) + per * 4, true);
+  }
+  const fat = [];
+  for (const s of fatSectors) {
+    if (off(s) + ss > u8.length) continue;
+    for (let i = 0; i < ss / 4; i++) fat.push(dv.getUint32(off(s) + i * 4, true));
+  }
+  const chain = (start, table) => {
+    const r = []; let s = start, g = 0;
+    while (s < END && s < table.length && g++ < 10000000) { r.push(s); s = table[s]; }
+    if (s < END && s >= table.length && r.length === 0) r.push(start);
+    return r;
+  };
+  const readChain = start => {
+    const c = chain(start, fat), out = new Uint8Array(c.length * ss);
+    c.forEach((s, i) => out.set(u8.subarray(off(s), Math.min(off(s) + ss, u8.length)), i * ss));
+    return out;
+  };
+
+  const dirBytes = readChain(dirStart);
+  const ddv = new DataView(dirBytes.buffer);
+  const entries = [];
+  for (let p = 0; p + 128 <= dirBytes.length; p += 128) {
+    const nl = ddv.getUint16(p + 64, true);
+    let name = "";
+    for (let i = 0; i < Math.max(0, nl / 2 - 1) && i < 32; i++) name += String.fromCharCode(ddv.getUint16(p + i * 2, true));
+    entries.push({
+      name, type: dirBytes[p + 66],
+      left: ddv.getUint32(p + 68, true), right: ddv.getUint32(p + 72, true), child: ddv.getUint32(p + 76, true),
+      start: ddv.getUint32(p + 116, true), size: ddv.getUint32(p + 120, true)
+    });
+  }
+  const root = entries[0];
+  const miniStream = root.start < END ? readChain(root.start) : new Uint8Array(0);
+  const miniFat = [];
+  if (miniFatStart < END) {
+    const b = readChain(miniFatStart), v = new DataView(b.buffer);
+    for (let i = 0; i < b.length / 4; i++) miniFat.push(v.getUint32(i * 4, true));
+  }
+  const readStream = e => {
+    if (e.size === 0) return new Uint8Array(0);
+    if (e.size < cutoff) {
+      const c = chain(e.start, miniFat), out = new Uint8Array(c.length * mss);
+      c.forEach((s, i) => out.set(miniStream.subarray(s * mss, s * mss + mss), i * mss));
+      return out.subarray(0, e.size);
+    }
+    return readChain(e.start).subarray(0, e.size);
+  };
+  const children = idx => {
+    const m = {}, seen = new Set();
+    const visit = i => {
+      if (i >= END || i >= entries.length || seen.has(i)) return;
+      seen.add(i);
+      const e = entries[i];
+      visit(e.left); m[e.name.toUpperCase()] = { ...e, idx: i }; visit(e.right);
+    };
+    visit(entries[idx].child);
+    return m;
+  };
+  const storage = idx => {
+    const kids = children(idx);
+    return {
+      stream(name) { const e = kids[name.toUpperCase()]; return e && e.type === 2 ? readStream(e) : null; },
+      list(prefix) {
+        return Object.values(kids).filter(e => e.type === 1 && e.name.toUpperCase().startsWith(prefix.toUpperCase()))
+          .sort((a, b) => a.name < b.name ? -1 : 1).map(e => storage(e.idx));
+      }
+    };
+  };
+  return storage(0);
+}
+
+/* ---------- Hulpfuncties ---------- */
+const CP = {65001:"utf-8",1200:"utf-16le",1252:"windows-1252",1250:"windows-1250",1251:"windows-1251",1253:"windows-1253",
+  1254:"windows-1254",1255:"windows-1255",1256:"windows-1256",1257:"windows-1257",1258:"windows-1258",874:"windows-874",
+  28591:"iso-8859-1",28592:"iso-8859-2",28595:"iso-8859-5",28597:"iso-8859-7",28605:"iso-8859-15",20127:"us-ascii",
+  936:"gbk",54936:"gb18030",932:"shift_jis",949:"euc-kr",950:"big5",50220:"iso-2022-jp",51932:"euc-jp",20866:"koi8-r",21866:"koi8-u"};
+const cpName = cp => CP[cp] || "windows-1252";
+function dec(bytes, enc) {
+  try { return new TextDecoder(enc).decode(bytes); } catch { return new TextDecoder("windows-1252").decode(bytes); }
+}
+function bytesToBinStr(b) {
+  let s = "";
+  for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192));
+  return s;
+}
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+function props(st, headerSize) {
+  const b = st.stream("__properties_version1.0"), p = {};
+  if (!b) return p;
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  for (let o = headerSize; o + 16 <= b.length; o += 16) {
+    const tag = v.getUint32(o, true), type = tag & 0xFFFF, id = tag >>> 16;
+    if (type === 0x0003) p[id] = v.getInt32(o + 8, true);
+    else if (type === 0x000B) p[id] = v.getUint16(o + 8, true) !== 0;
+    else if (type === 0x0040) {
+      const lo = v.getUint32(o + 8, true), hi = v.getUint32(o + 12, true);
+      if (hi || lo) p[id] = new Date((hi * 4294967296 + lo) / 10000 - 11644473600000);
+    }
+  }
+  return p;
+}
+function getStr(st, id, cp) {
+  let b = st.stream(`__substg1.0_${id}001F`);
+  if (b) return dec(b, "utf-16le").replace(/\0+$/, "");
+  b = st.stream(`__substg1.0_${id}001E`);
+  if (b) return dec(b, cpName(cp)).replace(/\0+$/, "");
+  return "";
+}
+
+/* ---------- Gecomprimeerde RTF (LZFu) ---------- */
+function decompressRTF(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const compSize = v.getUint32(0, true), rawSize = v.getUint32(4, true), magic = v.getUint32(8, true);
+  if (magic === 0x414C454D) return b.subarray(16, 16 + rawSize);
+  if (magic !== 0x75465A4C) return null;
+  const pre = "{\\rtf1\\ansi\\mac\\deff0\\deftab720{\\fonttbl;}{\\f0\\fnil \\froman \\fswiss \\fmodern \\fscript \\fdecor MS Sans SerifSymbolArialTimes New RomanCourier{\\colortbl\\red0\\green0\\blue0\r\n\\par \\pard\\plain\\f0\\fs20\\b\\i\\u\\tab\\tx";
+  const dict = new Uint8Array(4096);
+  for (let i = 0; i < pre.length; i++) dict[i] = pre.charCodeAt(i);
+  let wp = pre.length, ip = 16;
+  const out = new Uint8Array(Math.max(rawSize, 16) + 32); let op = 0;
+  const put = ch => { if (op < out.length) out[op++] = ch; dict[wp] = ch; wp = (wp + 1) & 4095; };
+  const end = Math.min(b.length, 4 + compSize);
+  outer: while (ip < end) {
+    const ctrl = b[ip++];
+    for (let bit = 0; bit < 8 && ip < end; bit++) {
+      if (ctrl & (1 << bit)) {
+        if (ip + 1 >= end) break outer;
+        const ref = (b[ip] << 8) | b[ip + 1]; ip += 2;
+        const o = ref >> 4, len = (ref & 15) + 2;
+        if (o === wp) break outer;
+        for (let k = 0; k < len; k++) put(dict[(o + k) & 4095]);
+      } else put(b[ip++]);
+    }
+  }
+  return out.subarray(0, Math.min(op, rawSize || op));
+}
+
+/* ---------- HTML uit RTF halen (\fromhtml1) ---------- */
+const SKIP_DEST = new Set(["fonttbl","colortbl","stylesheet","info","pict","header","footer","headerl","headerr","footerl","footerr",
+  "listtable","listoverridetable","rsidtbl","generator","xmlnstbl","themedata","colorschememapping","latentstyles","datastore",
+  "objdata","filetbl","revtbl","fldinst","object"]);
+function rtfToHtml(rtf) {
+  if (!/\\fromhtml1/.test(rtf.slice(0, 4000))) return null;
+  const m = rtf.match(/\\ansicpg(\d+)/);
+  const enc = cpName(m ? +m[1] : 1252);
+  let out = "", bytes = [];
+  const flush = () => { if (bytes.length) { out += dec(new Uint8Array(bytes), enc); bytes = []; } };
+  const emit = s => { flush(); out += s; };
+  const stack = [];
+  let st = { skip:false, tag:false, hr:false, uc:1 };
+  let groupStart = false, star = false, ucSkip = 0;
+  const on = () => !st.skip && (st.tag || !st.hr);
+  const n = rtf.length;
+  let i = 0;
+  while (i < n) {
+    const c = rtf[i];
+    if (c === "{") { stack.push(st); st = { ...st }; groupStart = true; star = false; i++; continue; }
+    if (c === "}") { st = stack.pop() || st; groupStart = false; star = false; i++; continue; }
+    if (c === "\\") {
+      const nx = rtf[i + 1];
+      if (nx && /[a-zA-Z]/.test(nx)) {
+        let j = i + 1;
+        while (j < n && /[a-zA-Z]/.test(rtf[j])) j++;
+        const word = rtf.slice(i + 1, j);
+        let num = null, k = j;
+        if (rtf[k] === "-" || /\d/.test(rtf[k] || "")) {
+          const s = k; k++;
+          while (k < n && /\d/.test(rtf[k])) k++;
+          num = parseInt(rtf.slice(s, k), 10);
+        }
+        if (rtf[k] === " ") k++;
+        i = k;
+        const first = groupStart; groupStart = false;
+        if (star) { star = false; if (word === "htmltag") { st.tag = true; st.skip = false; } else st.skip = true; continue; }
+        if (first && SKIP_DEST.has(word)) { st.skip = true; continue; }
+        if (word === "htmlrtf") { st.hr = num !== 0; continue; }
+        if (word === "uc") { st.uc = num == null ? 1 : num; continue; }
+        if (!on()) continue;
+        switch (word) {
+          case "par": case "line": emit("\r\n"); break;
+          case "tab": emit("\t"); break;
+          case "u": emit(String.fromCharCode(num < 0 ? num + 65536 : num)); ucSkip = st.uc; break;
+          case "lquote": emit("‘"); break;
+          case "rquote": emit("’"); break;
+          case "ldblquote": emit("“"); break;
+          case "rdblquote": emit("”"); break;
+          case "bullet": emit("•"); break;
+          case "endash": emit("–"); break;
+          case "emdash": emit("—"); break;
+        }
+        continue;
+      }
+      groupStart = false;
+      if (nx === "*") { star = true; i += 2; continue; }
+      if (nx === "'") {
+        const h = parseInt(rtf.substr(i + 2, 2), 16); i += 4;
+        if (ucSkip > 0) { ucSkip--; continue; }
+        if (on() && !isNaN(h)) bytes.push(h);
+        continue;
+      }
+      i += 2;
+      if (!on()) continue;
+      if (nx === "\\" || nx === "{" || nx === "}") { bytes.push(nx.charCodeAt(0)); }
+      else if (nx === "~") emit(" ");
+      else if (nx === "_") emit("-");
+      else if (nx === "\r" || nx === "\n") emit("\r\n");
+      continue;
+    }
+    groupStart = false; star = false;
+    i++;
+    if (c === "\r" || c === "\n") continue;
+    if (ucSkip > 0) { ucSkip--; continue; }
+    if (on()) bytes.push(c.charCodeAt(0) & 0xFF);
+  }
+  flush();
+  return out;
+}
+
+/* ---------- MSG uitlezen ---------- */
+function parseMsg(buf) {
+  const root = readCFB(buf);
+  const p = props(root, 32);
+  const cp = p[0x3FFD] || p[0x3FDE] || 1252;
+  const htmlCp = p[0x3FDE] || cp;
+  const s = id => getStr(root, id, cp);
+
+  const subject = s("0037");
+  const date = p[0x0039] || p[0x0E06] || p[0x3007] || null;
+  const senderName = s("0C1A") || s("0042");
+  let senderMail = s("5D01") || s("0065");
+  if (!senderMail) { const e = s("0C1F"); if (e.includes("@")) senderMail = e; }
+
+  const fmt = (name, mail) => name && mail && name !== mail ? `${name} <${mail}>` : (name || mail);
+  const to = [], cc = [], bcc = [];
+  for (const r of root.list("__recip_version1.0_")) {
+    const rp = props(r, 8);
+    const name = getStr(r, "3001", cp);
+    let mail = getStr(r, "39FE", cp);
+    if (!mail) { const e = getStr(r, "3003", cp); if (e.includes("@")) mail = e; }
+    const t = rp[0x0C15] || 1;
+    (t === 2 ? cc : t === 3 ? bcc : to).push(fmt(name, mail));
+  }
+  const toStr = to.length ? to.join("; ") : s("0E04");
+  const ccStr = cc.length ? cc.join("; ") : s("0E03");
+  const bccStr = bcc.join("; ");
+
+  const atts = [];
+  for (const a of root.list("__attach_version1.0_")) {
+    const ap = props(a, 8);
+    const name = getStr(a, "3707", cp) || getStr(a, "3704", cp) || getStr(a, "3001", cp) || "bijlage";
+    const data = a.stream("__substg1.0_37010102");
+    let mime = getStr(a, "370E", cp);
+    if (!mime) {
+      const ext = (name.split(".").pop() || "").toLowerCase();
+      mime = {png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",gif:"image/gif",bmp:"image/bmp",webp:"image/webp",svg:"image/svg+xml",pdf:"application/pdf"}[ext] || "application/octet-stream";
+    }
+    const cid = getStr(a, "3712", cp).replace(/^<|>$/g, "");
+    atts.push({ name, data, mime, cid, hidden: !!ap[0x7FFE], used: false });
+  }
+
+  let html = null;
+  let hb = root.stream("__substg1.0_10130102");
+  if (hb && hb.length) html = dec(hb, cpName(htmlCp));
+  if (!html) { const hs = s("1013"); if (hs) html = hs; }
+  if (!html) {
+    const rb = root.stream("__substg1.0_10090102");
+    if (rb && rb.length > 16) {
+      try { const raw = decompressRTF(rb); if (raw) html = rtfToHtml(bytesToBinStr(raw)); } catch (e) { console.warn(e); }
+    }
+  }
+  const text = s("1000");
+  return { subject, date, from: fmt(senderName, senderMail), to: toStr, cc: ccStr, bcc: bccStr, html, text, atts };
+}
+
+/* ---------- HTML-document voor de PDF bouwen ---------- */
+function b64(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+  return btoa(s);
+}
+function sanitize(html, atts, allowRemote) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  doc.querySelectorAll("script,iframe,frame,frameset,object,embed,applet,base,meta,link,form").forEach(e => e.remove());
+  doc.querySelectorAll("*").forEach(el => {
+    for (const a of [...el.attributes]) {
+      const n = a.name.toLowerCase(), v = a.value.trim().toLowerCase();
+      if (n.startsWith("on")) el.removeAttribute(a.name);
+      else if ((n === "href" || n === "src" || n === "action") && v.startsWith("javascript:")) el.removeAttribute(a.name);
+    }
+  });
+  doc.querySelectorAll("img").forEach(img => {
+    const src = img.getAttribute("src") || "";
+    if (/^cid:/i.test(src)) {
+      const id = decodeURIComponent(src.slice(4)).replace(/^<|>$/g, "");
+      const a = atts.find(x => x.data && (x.cid === id || x.name === id || (id.includes("@") && x.cid === id.split("@")[0])));
+      if (a) { img.setAttribute("src", `data:${a.mime};base64,${b64(a.data)}`); a.used = true; }
+      else img.remove();
+    } else if (/^https?:/i.test(src)) {
+      if (!allowRemote) img.remove();
+      else img.setAttribute("crossorigin", "anonymous");
+    }
+  });
+  const styles = [...doc.querySelectorAll("style")].map(s => s.outerHTML).join("\n");
+  return { styles, body: doc.body ? doc.body.innerHTML : "" };
+}
+function buildDoc(m, allowRemote) {
+  let body, styles = "";
+  if (m.html) {
+    const r = sanitize(m.html, m.atts, allowRemote);
+    body = r.body; styles = r.styles;
+  } else {
+    body = `<div style="white-space:pre-wrap;font-family:inherit">${esc(m.text || "")}</div>`;
+  }
+  const visibleAtts = m.atts.filter(a => !a.used && !a.hidden);
+  const dateStr = m.date ? m.date.toLocaleString("nl-NL", { dateStyle: "full", timeStyle: "short" }) : "";
+  const row = (k, v) => v ? `<tr><td class="k">${k}</td><td>${esc(v)}</td></tr>` : "";
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(m.subject || "E-mail")}</title>
+<style>
+  @page { size:A4; margin:12mm; }
+  html,body { margin:0; padding:0; background:#fff; }
+  body { font-family:"Segoe UI",Arial,sans-serif; font-size:13px; color:#111; }
+  #doc { width:703px; padding:4px 0; }
+  @media print { #doc { width:auto; } }
+  #mh { border-bottom:2px solid #333; padding-bottom:10px; margin-bottom:14px; font-family:"Segoe UI",Arial,sans-serif; color:#111; }
+  #mh h1 { font-size:18px; margin:0 0 8px; font-weight:600; }
+  #mh table { border-collapse:collapse; font-size:12px; }
+  #mh td { padding:2px 12px 2px 0; vertical-align:top; text-align:left; }
+  #mh td.k { font-weight:600; color:#555; white-space:nowrap; }
+  #mb { overflow-wrap:anywhere; }
+  #mb img { max-width:100%; height:auto; }
+</style>
+${styles}
+</head><body><div id="doc">
+<div id="mh"><h1>${esc(m.subject || "(geen onderwerp)")}</h1><table>
+${row("Van:", m.from)}${row("Verzonden:", dateStr)}${row("Aan:", m.to)}${row("CC:", m.cc)}${row("BCC:", m.bcc)}
+${row("Bijlagen:", visibleAtts.map(a => a.name).join("; "))}
+</table></div>
+<div id="mb">${body}</div>
+</div>
+<script src="${PDF_LIB}"><\/script>
+</body></html>`;
+}
+
+/* ---------- PDF maken ---------- */
+async function makePdf(frame, filename) {
+  const w = frame.contentWindow;
+  if (!w.html2pdf) throw new Error("PDF-bibliotheek niet geladen (geen internet?). Gebruik 'Afdrukken / Opslaan als PDF'.");
+  await w.html2pdf().set({
+    margin: 12,
+    filename,
+    image: { type: "jpeg", quality: 0.95 },
+    html2canvas: { scale: 2, useCORS: true, backgroundColor: "#ffffff" },
+    jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
+    pagebreak: { mode: ["css", "legacy"] }
+  }).from(w.document.getElementById("doc")).save();
+}
+
+/* ---------- UI ---------- */
+const list = document.getElementById("list");
+function el(tag, attrs = {}, text) {
+  const e = document.createElement(tag);
+  Object.assign(e, attrs);
+  if (text != null) e.textContent = text;
+  return e;
+}
+async function handleFile(file) {
+  const card = el("div", { className: "card" });
+  const top = el("div", { className: "top" });
+  const name = el("div", { className: "name" }, file.name);
+  const status = el("div", { className: "status" }, "Bezig met lezen…");
+  top.append(name, status);
+  card.append(top);
+  list.prepend(card);
+
+  let m;
+  try {
+    m = parseMsg(await file.arrayBuffer());
+  } catch (e) {
+    status.textContent = "Fout: " + e.message; status.classList.add("err");
+    return;
+  }
+  const base = file.name.replace(/\.msg$/i, "") || "email";
+  const pdfName = base.replace(/[\\/:*?"<>|]+/g, "_") + ".pdf";
+
+  const btnPdf = el("button", { className: "primary" }, "Download PDF");
+  const btnPrint = el("button", {}, "Afdrukken / Opslaan als PDF");
+  btnPdf.disabled = btnPrint.disabled = true;
+  top.append(btnPdf, btnPrint);
+
+  const realAtts = m.atts.filter(a => a.data && a.data.length);
+  const frame = el("iframe");
+  frame.srcdoc = buildDoc(m, document.getElementById("remote").checked);
+
+  const shownAtts = realAtts.filter(a => !a.used && !a.hidden);
+  if (shownAtts.length) {
+    const box = el("div", { className: "atts" });
+    box.append("Bijlagen: ");
+    for (const a of shownAtts) {
+      const link = el("a", { href: URL.createObjectURL(new Blob([a.data], { type: a.mime })), download: a.name }, a.name);
+      box.append(link);
+    }
+    card.append(box);
+  }
+  card.append(frame);
+
+  const doPdf = async () => {
+    btnPdf.disabled = true; status.textContent = "PDF maken…"; status.classList.remove("err");
+    try { await makePdf(frame, pdfName); status.textContent = "PDF opgeslagen: " + pdfName; }
+    catch (e) { status.textContent = "Fout: " + e.message; status.classList.add("err"); }
+    btnPdf.disabled = false;
+  };
+  btnPdf.onclick = doPdf;
+  btnPrint.onclick = () => frame.contentWindow.print();
+
+  frame.addEventListener("load", async () => {
+    const fit = () => { try { frame.style.height = frame.contentDocument.documentElement.scrollHeight + 20 + "px"; } catch {} };
+    fit(); setTimeout(fit, 500); setTimeout(fit, 2000);
+    btnPdf.disabled = btnPrint.disabled = false;
+    status.textContent = m.subject ? "Klaar" : "Klaar (geen onderwerp)";
+    if (document.getElementById("auto").checked) {
+      await new Promise(r => setTimeout(r, 400));
+      await doPdf();
+    }
+  }, { once: true });
+}
+
+const drop = document.getElementById("drop");
+const input = document.getElementById("file");
+async function handleFiles(files) {
+  for (const f of files) {
+    if (!/\.msg$/i.test(f.name)) {
+      const card = el("div", { className: "card" });
+      const top = el("div", { className: "top" });
+      top.append(el("div", { className: "name" }, f.name), el("div", { className: "status err" }, "Overgeslagen: geen .msg-bestand"));
+      card.append(top); list.prepend(card);
+      continue;
+    }
+    await handleFile(f);
+  }
+}
+drop.addEventListener("click", () => input.click());
+input.addEventListener("change", () => { handleFiles([...input.files]); input.value = ""; });
+["dragenter", "dragover"].forEach(t => window.addEventListener(t, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(t => window.addEventListener(t, e => { e.preventDefault(); if (t === "drop" || e.target === drop) drop.classList.remove("over"); }));
+window.addEventListener("drop", e => { drop.classList.remove("over"); handleFiles([...e.dataTransfer.files]); });
+</script>
+</body>
+</html>
