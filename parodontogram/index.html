@@ -77,8 +77,11 @@
           <label class="col">Kronen en bruggen (automatisch herkend, aan te passen; één per regel)
             <textarea id="fProth" rows="2"></textarea></label>
           <label><input type="checkbox" id="fPlaque"> Plaque <input type="text" id="fPlaqueTxt" value="m.n. interdentaal en cervicaal" class="wide"></label>
-          <label><input type="checkbox" id="fTandsteen"> <input type="text" id="fTandsteenTxt" value="Subgingivaal tandsteen" class="wide"></label>
-          <label><input type="checkbox" id="fDeep" checked> Regel met pockets ≥ 6 mm per element toevoegen</label>
+          <label><input type="checkbox" id="fTandsteen"> <input type="text" id="fTandsteenTxt" value="Gegeneraliseerd supra- en subgingivaal tandsteen en zwelling van de marginale gingivaranden" class="wide" style="width:560px"></label>
+          <label>Pusafvloed bij elementen <input type="text" id="fPus" placeholder="bijv. 13, 18, 26" class="els" style="width:220px">
+            <span style="color:var(--muted)">(automatisch herkend, aan te passen)</span></label>
+          <label><input type="checkbox" id="fRec"> Regel met recessies toevoegen</label>
+          <label><input type="checkbox" id="fDeep"> Regel met pockets ≥ 6 mm per element toevoegen</label>
           <label class="col">Overige bevindingen (één per regel)
             <textarea id="fExtra" rows="4" placeholder="Plaqueretentie bevorderende tandstand ter plaatse van het onderfront&#10;Palatumbeet, dekbeet en klasse II Angle-malocclusie"></textarea></label>
         </div>
@@ -164,6 +167,8 @@ async function run(file) {
     setStatus("Mobiliteit uitlezen…");
     await readMobility(base);
     $("fProth").value = prosthLines.join("\n");
+    $("fPus").value = order().filter(n => teeth[n].sides.some(sd => sd.pus && sd.pus.some(Boolean)))
+                             .sort((a, b) => a - b).join(", ");
     buildTable(); update();
     $("out").hidden = false;
     const n = Object.keys(teeth).length;
@@ -307,7 +312,18 @@ function parse(words, px, W, H) {
       });
       if (pocket.every(v => v == null) && bar.every(v => v == null)) continue;
       const t = teeth[e.n] = teeth[e.n] || { jaw, sides: [] };
-      t.sides.push({ name, pocket, lg: lv[e.n] || [0, 0, 0], bleed, bar });
+      // Pus: amber/oranje blokje (± 234,179,8) tussen de rode blokjes in de bloedingsrij van dat meetpunt
+      const pus = [0, 1, 2].map(s => {
+        const x = slotX(e.x, s), yA = Math.min(p.cy, lg.cy) + 7, yB = Math.max(p.cy, lg.cy) - 7;
+        let n = 0;
+        for (let yy = Math.max(0, Math.round(yA)); yy < Math.min(H, Math.round(yB)); yy++)
+          for (let xx = Math.max(0, Math.round(x - colW / 6)); xx < Math.min(W, Math.round(x + colW / 6)); xx++) {
+            const i = (yy * W + xx) * 4;
+            if (px[i] > 200 && px[i + 1] > 140 && px[i + 1] < 215 && px[i + 2] < 70) n++;
+          }
+        return n > 6;
+      });
+      t.sides.push({ name, pocket, lg: lv[e.n] || [0, 0, 0], bleed, bar, pus });
     }
   }
 
@@ -551,34 +567,42 @@ function buildReport() {
     sd.lg.forEach(v => { if (v > 0) lgs.push(v); });
   }
   const L = [];
-  if ($("fPlaque").checked) L.push(("Plaque " + $("fPlaqueTxt").value.trim()).trim());
-  if ($("fTandsteen").checked && $("fTandsteenTxt").value.trim()) L.push($("fTandsteenTxt").value.trim());
+  const lines = id => $(id).value.split("\n").map(s => s.trim()).filter(Boolean);
+  const bijEl = els => `bij ${els.length === 1 ? "element" : "elementen"} ${nlJoin(els)}`;
+  const ROMAN = ["", "I", "II", "III", "IV"];
 
+  // 1. Pocketing
   const deep4 = pockets.filter(v => v >= 4);
-  if (deep4.length) L.push(`Pocketing met sondeerdieptes ${range(Math.min(...deep4), Math.max(...deep4), "mm")} (zie parodontiumstatus)`);
+  if (deep4.length) L.push(`Pocketing met sondeerdieptes ${range(Math.min(...deep4), Math.max(...deep4), "mm")}`);
   else if (pockets.length) L.push("Geen pocketing (sondeerdieptes tot 3 mm)");
   if ($("fDeep").checked && deepEls.length)
-    L.push(`Sondeerdieptes van 6 mm of meer ter plaatse van de ${nlJoin(deepEls.sort((a, b) => a - b))}`);
+    L.push(`Sondeerdieptes van 6 mm of meer ${bijEl(deepEls.sort((a, b) => a - b))}`);
+  if ($("fRec").checked && lgs.length)
+    L.push(`${lgs.length === 1 ? "Recessie" : "Recessies"} ${range(Math.min(...lgs), Math.max(...lgs), "mm")}`);
 
-  if (lgs.length) L.push(`${lgs.length === 1 ? "Recessie" : "Recessies"} ${range(Math.min(...lgs), Math.max(...lgs), "mm")}`);
-  else if (pockets.length) L.push("Geen recessies");
+  // 2. Bloeding
+  if (blTot) L.push(`Bloeding na sonderen ${Math.round(bl / blTot * 100)}%`);
 
-  if (blTot) L.push(`Bloeding bij sonderen ${Math.round(bl / blTot * 100)}%`);
+  // 3. Handmatige bevindingen: plaque, tandsteen, pusafvloed, overige
+  if ($("fPlaque").checked) L.push(("Plaque " + $("fPlaqueTxt").value.trim()).trim());
+  if ($("fTandsteen").checked && $("fTandsteenTxt").value.trim()) L.push($("fTandsteenTxt").value.trim());
+  const pus = elList($("fPus").value);
+  if (pus.length) L.push(`Pusafvloed ${bijEl(pus)}`);
+  lines("fExtra").forEach(s => L.push(s));
 
-  const ROMAN = ["", "I", "II", "III"];
-  const furcParts = [3, 2, 1].map(g => {
-    const els = ns.filter(n => teeth[n].furc === g).sort((a, b) => a - b);
-    return els.length ? `${nlJoin(els)} (graad ${ROMAN[g]})` : null;
-  }).filter(Boolean);
-  if (furcParts.length) L.push(`Furcatie voelbaar ter plaatse van de ${furcParts.join("; ")}`);
-  const mobParts = [4, 3, 2, 1].map(g => {
+  // 4. Mobiliteit per graad, oplopend
+  [1, 2, 3, 4].forEach(g => {
     const els = ns.filter(n => teeth[n].mob === g).sort((a, b) => a - b);
-    return els.length ? `${nlJoin(els)} (graad ${ROMAN[g] || g})` : null;
-  }).filter(Boolean);
-  if (mobParts.length) L.push(`Mobiliteit ter plaatse van de ${mobParts.join("; ")}`);
+    if (els.length) L.push(`Mobiliteit graad ${ROMAN[g]} ${bijEl(els)}`);
+  });
+  // 5. Furcatie per graad, oplopend
+  [1, 2, 3].forEach(g => {
+    const els = ns.filter(n => teeth[n].furc === g).sort((a, b) => a - b);
+    if (els.length) L.push(`Furcatieproblematiek graad ${ROMAN[g]} ${bijEl(els)}`);
+  });
 
-  $("fProth").value.split("\n").map(s => s.trim()).filter(Boolean).forEach(s => L.push(s));
-  $("fExtra").value.split("\n").map(s => s.trim()).filter(Boolean).forEach(s => L.push(s));
+  // 6. Kronen en bruggen
+  lines("fProth").forEach(s => L.push(s));
 
   reportLines = L;
   const r = $("report"); r.textContent = "";
