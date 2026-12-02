@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF naar Word</title>
+<style>
+  :root { --accent:#2563eb; --border:#d4d4d8; --muted:#6b7280; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Segoe UI",Arial,sans-serif; background:#f4f4f5; color:#18181b; }
+  main { max-width:900px; margin:0 auto; padding:24px 16px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  p.sub { color:var(--muted); margin:0 0 18px; font-size:14px; }
+  #drop { border:2px dashed var(--border); border-radius:12px; background:#fff; padding:44px 20px;
+          text-align:center; cursor:pointer; transition:.15s; }
+  #drop.over { border-color:var(--accent); background:#eff6ff; }
+  #drop strong { font-size:17px; display:block; margin-bottom:6px; }
+  #drop span { color:var(--muted); font-size:14px; }
+  .opts { margin:12px 2px 20px; font-size:14px; color:#3f3f46; display:flex; gap:10px 18px; flex-wrap:wrap; align-items:center; }
+  .opts select { font:inherit; font-size:13px; padding:3px 6px; border:1px solid var(--border); border-radius:6px; }
+  .card { background:#fff; border:1px solid var(--border); border-radius:10px; margin-bottom:12px; padding:12px 14px;
+          display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .card .name { font-weight:600; flex:1; min-width:200px; word-break:break-all; }
+  .card .status { font-size:13px; color:var(--muted); }
+  .card .status.err { color:#b91c1c; }
+  button { font:inherit; font-size:13px; padding:6px 12px; border-radius:6px; border:1px solid var(--border); background:#fff; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .note { font-size:13px; color:var(--muted); margin-top:24px; line-height:1.55; }
+  .note li { margin-bottom:4px; }
+</style>
+</head>
+<body>
+<main>
+  <a href="../" style="display:inline-block;margin-bottom:14px;font-size:14px;color:#2563eb;text-decoration:none">&larr; Omzetje</a>
+  <h1>PDF naar Word</h1>
+  <p class="sub">Sleep <code>.pdf</code>-bestanden hierheen en krijg een Word-bestand (.docx). Alles gebeurt lokaal in je browser; er wordt niets geüpload.</p>
+
+  <div id="drop">
+    <strong>Sleep .pdf-bestanden hierheen</strong>
+    <span>of klik om bestanden te kiezen</span>
+    <input id="file" type="file" accept=".pdf,application/pdf" multiple hidden>
+  </div>
+
+  <div class="opts">
+    <label>Omzetten als
+      <select id="mode">
+        <option value="layout" selected>Opmaak behouden (aanbevolen)</option>
+        <option value="text">Doorlopende tekst (makkelijk verder typen)</option>
+        <option value="image">Exacte kopie (afbeelding, niet bewerkbaar)</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="auto" checked> Direct downloaden</label>
+  </div>
+
+  <div id="list"></div>
+
+  <div class="note"><strong>Welke keuze?</strong>
+    <ul>
+      <li><strong>Opmaak behouden</strong>: logo's, lijnen, kaders en kleuren blijven staan; de tekst staat op dezelfde plek en is
+        bewerkbaar. Elke regel is een los tekstblok; handig om dingen aan te passen, minder handig om lange stukken bij te schrijven.</li>
+      <li><strong>Doorlopende tekst</strong>: alleen de tekst, als gewone alinea's. Logo's en precieze indeling gaan verloren.</li>
+      <li><strong>Exacte kopie</strong>: elke pagina als afbeelding; ziet er precies hetzelfde uit, maar is niet bewerkbaar.</li>
+    </ul>
+    Pagina's zonder tekst (bijvoorbeeld een scan) worden altijd als afbeelding opgenomen.
+  </div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script>
+"use strict";
+if (window.pdfjsLib)
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+
+const $ = id => document.getElementById(id);
+function el(tag, attrs = {}, text) { const e = document.createElement(tag); Object.assign(e, attrs); if (text != null) e.textContent = text; return e; }
+function download(blob, name) {
+  const a = el("a", { href: URL.createObjectURL(blob), download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+const xesc = s => s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, "")
+                   .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const tw = pt => Math.round(pt * 20);        // punten → twips
+const emu = pt => Math.round(pt * 12700);    // punten → EMU
+const RENDER_SCALE = 2;                      // 144 dpi voor achtergronden
+
+/* ---------- Lettertypen ---------- */
+const KNOWN_FONTS = [
+  [/arial|helvetica/i, "Arial"], [/calibri/i, "Calibri"], [/cambria/i, "Cambria"], [/verdana/i, "Verdana"],
+  [/tahoma/i, "Tahoma"], [/georgia/i, "Georgia"], [/segoe/i, "Segoe UI"], [/times/i, "Times New Roman"],
+  [/courier/i, "Courier New"], [/garamond/i, "Garamond"], [/trebuchet/i, "Trebuchet MS"],
+  [/century\s*gothic|centurygothic/i, "Century Gothic"], [/aptos/i, "Aptos"], [/candara/i, "Candara"],
+  [/corbel/i, "Corbel"], [/consolas/i, "Consolas"], [/franklin/i, "Franklin Gothic Book"], [/open\s*sans|opensans/i, "Open Sans"],
+  [/roboto/i, "Roboto"], [/lato/i, "Lato"], [/myriad/i, "Arial"], [/frutiger|univers/i, "Arial"]
+];
+function fontInfo(page, fontName, fam) {
+  let name = "", bold = false, italic = false;
+  try { const f = page.commonObjs.get(fontName); name = (f && f.name) || ""; bold = !!(f && (f.bold || f.black)); italic = !!(f && f.italic); } catch {}
+  bold = bold || /bold|black|heavy|semibold|demi/i.test(name);
+  italic = italic || /italic|oblique/i.test(name);
+  const clean = name.replace(/^[A-Z]{6}\+/, "");
+  let font = (KNOWN_FONTS.find(([re]) => re.test(clean)) || [])[1];
+  if (!font) font = /mono|courier/i.test(fam) ? "Courier New" : (/serif/i.test(fam) && !/sans/i.test(fam)) ? "Times New Roman" : "Arial";
+  return { font, bold, italic };
+}
+
+/* ---------- Tekst van een pagina in regels ---------- */
+async function extractLines(page) {
+  await page.getOperatorList();                 // laadt de lettertypen (voor naam en vet/cursief)
+  const tc = await page.getTextContent();
+  const items = [];
+  for (const it of tc.items) {
+    if (!it.str) continue;
+    const t = it.transform;
+    if (Math.abs(t[1]) > 0.01 || Math.abs(t[2]) > 0.01) continue;   // gedraaide tekst: blijft in de achtergrond
+    const size = Math.abs(t[3]) || Math.abs(t[0]) || 10;
+    const fi = fontInfo(page, it.fontName, (tc.styles[it.fontName] || {}).fontFamily || "");
+    items.push({ s: it.str, x: t[4], y: t[5], w: it.width, size, ...fi });
+  }
+  items.sort((a, b) => b.y - a.y || a.x - b.x);
+  const lines = [];
+  for (const it of items) {
+    const cur = lines[lines.length - 1];
+    if (cur && Math.abs(cur.y - it.y) < Math.max(2, Math.min(cur.size, it.size) * 0.5)) {
+      cur.items.push(it); cur.size = Math.max(cur.size, it.size);
+    } else lines.push({ y: it.y, size: it.size, items: [it] });
+  }
+  for (const L of lines) {
+    L.items.sort((a, b) => a.x - b.x);
+    L.x0 = L.items[0].x;
+    L.x1 = Math.max(...L.items.map(i => i.x + i.w));
+  }
+  return lines.filter(L => L.items.some(i => i.s.trim()));
+}
+// Items tot runs, met spaties waar een tussenruimte zit; gelijke opmaak samenvoegen
+function toRuns(items) {
+  const runs = [];
+  let prevEnd = null, prevS = "";
+  for (const it of items) {
+    let s = it.s;
+    if (prevEnd != null && it.x - prevEnd > it.size * 0.15 && !/\s$/.test(prevS) && !/^\s/.test(s)) s = " " + s;
+    const last = runs[runs.length - 1];
+    if (last && last.bold === it.bold && last.italic === it.italic && Math.abs(last.size - it.size) < 0.6 &&
+        last.font === it.font && last.color === it.color) last.t += s;
+    else runs.push({ t: s, bold: it.bold, italic: it.italic, size: it.size, font: it.font, color: it.color });
+    prevEnd = it.x + it.w; prevS = it.s;
+  }
+  return runs;
+}
+function runXml(r) {
+  const hs = Math.max(2, Math.min(200, Math.round(r.size * 2)));
+  return `<w:r><w:rPr><w:rFonts w:ascii="${r.font}" w:hAnsi="${r.font}" w:cs="${r.font}"/>` +
+    `${r.bold ? "<w:b/>" : ""}${r.italic ? "<w:i/>" : ""}${r.color ? `<w:color w:val="${r.color}"/>` : ""}` +
+    `<w:sz w:val="${hs}"/><w:szCs w:val="${hs}"/></w:rPr><w:t xml:space="preserve">${xesc(r.t)}</w:t></w:r>`;
+}
+
+/* ---------- Achtergrond (alles behalve tekst) en tekstkleur ---------- */
+async function renderPage(page, withoutText) {
+  const vp = page.getViewport({ scale: RENDER_SCALE });
+  const c = el("canvas", { width: Math.floor(vp.width), height: Math.floor(vp.height) });
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+  const P = CanvasRenderingContext2D.prototype, ft = P.fillText, st = P.strokeText;
+  if (withoutText) { P.fillText = function () {}; P.strokeText = function () {}; }
+  try { await page.render({ canvasContext: ctx, viewport: vp }).promise; }
+  finally { P.fillText = ft; P.strokeText = st; }
+  return c;
+}
+const toJpeg = c => new Promise(r => c.toBlob(r, "image/jpeg", 0.88));
+function isBlank(data) {
+  for (let i = 0; i < data.length; i += 4 * 97) if (data[i] < 245 || data[i + 1] < 245 || data[i + 2] < 245) return false;
+  return true;
+}
+// Tekstkleur: pixels die verschillen tussen de pagina met en zonder tekst
+function textColor(full, bg, W, H, x0, x1, yTop, yBot) {
+  let r = 0, g = 0, b = 0, n = 0;
+  const X0 = Math.max(0, Math.floor(x0)), X1 = Math.min(W - 1, Math.ceil(x1)), Y0 = Math.max(0, Math.floor(yTop)), Y1 = Math.min(H - 1, Math.ceil(yBot));
+  for (let y = Y0; y <= Y1; y++) for (let x = X0; x <= X1; x += 1) {
+    const i = (y * W + x) * 4;
+    const d = Math.abs(full[i] - bg[i]) + Math.abs(full[i + 1] - bg[i + 1]) + Math.abs(full[i + 2] - bg[i + 2]);
+    if (d > 150) { r += full[i]; g += full[i + 1]; b += full[i + 2]; n++; }
+  }
+  if (n < 3) return null;
+  r = Math.round(r / n); g = Math.round(g / n); b = Math.round(b / n);
+  if (r < 70 && g < 70 && b < 70) return null;          // (bijna) zwart: standaardkleur
+  return [r, g, b].map(v => v.toString(16).padStart(2, "0")).join("").toUpperCase();
+}
+
+/* ---------- XML-bouwstenen ---------- */
+function picXml(id, rid, cx, cy) {
+  return `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>` +
+    `<pic:nvPicPr><pic:cNvPr id="${id}" name="afbeelding${id}.jpeg"/><pic:cNvPicPr/></pic:nvPicPr>` +
+    `<pic:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
+    `<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>` +
+    `</pic:pic></a:graphicData></a:graphic>`;
+}
+function inlineImageXml(id, rid, wPt, hPt, pageBreak) {
+  const cx = emu(wPt), cy = emu(hPt);
+  return `<w:p><w:pPr>${pageBreak ? "<w:pageBreakBefore/>" : ""}<w:spacing w:before="0" w:after="0"/><w:jc w:val="center"/></w:pPr><w:r><w:drawing>` +
+    `<wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${id}" name="Pagina ${id}"/>` +
+    picXml(id, rid, cx, cy) + `</wp:inline></w:drawing></w:r></w:p>`;
+}
+// Achtergrondafbeelding achter de tekst, vast op de pagina
+function backgroundRunXml(id, rid, wPt, hPt) {
+  const cx = emu(wPt), cy = emu(hPt);
+  return `<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="0" behindDoc="1" locked="1" layoutInCell="1" allowOverlap="1">` +
+    `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionH>` +
+    `<wp:positionV relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+    `<wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/>` +
+    `<wp:docPr id="${id}" name="Achtergrond ${id}"/><wp:cNvGraphicFramePr/>` + picXml(id, rid, cx, cy) + `</wp:anchor></w:drawing></w:r>`;
+}
+// Tekstblok op een vaste plek op de pagina
+function frameXml(x, y, w, lineH, runs) {
+  return `<w:p><w:pPr><w:framePr w:w="${tw(w)}" w:wrap="none" w:vAnchor="page" w:hAnchor="page" w:x="${tw(x)}" w:y="${tw(y)}"/>` +
+    `<w:spacing w:before="0" w:after="0" w:line="${tw(lineH)}" w:lineRule="exact"/></w:pPr>${runs.map(runXml).join("")}</w:p>`;
+}
+
+/* ---------- Opmaak behouden: achtergrond + tekstblokken op hun plek ---------- */
+async function layoutPage(page, ctx) {
+  const vp = page.getViewport({ scale: 1 }), S = RENDER_SCALE;
+  const lines = await extractLines(page);
+  const bgCanvas = await renderPage(page, true);
+  const W = bgCanvas.width, H = bgCanvas.height;
+  const bgData = bgCanvas.getContext("2d").getImageData(0, 0, W, H).data;
+  let xml = "";
+  // Pagina zonder tekst: hele pagina als afbeelding
+  if (!lines.length) {
+    const full = await renderPage(page, false);
+    const id = ctx.addMedia(await toJpeg(full));
+    full.width = bgCanvas.width = 0;
+    return `<w:p><w:pPr>${ctx.pageBreak ? "<w:pageBreakBefore/>" : ""}<w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr>` +
+           backgroundRunXml(id, "rIdImg" + id, vp.width, vp.height) + `</w:p>`;
+  }
+  const fullCanvas = await renderPage(page, false);
+  const fullData = fullCanvas.getContext("2d").getImageData(0, 0, W, H).data;
+
+  // Anker-alinea van de pagina, met de achtergrond (als die niet leeg is)
+  let bgRun = "";
+  if (!isBlank(bgData)) { const id = ctx.addMedia(await toJpeg(bgCanvas)); bgRun = backgroundRunXml(id, "rIdImg" + id, vp.width, vp.height); }
+  xml += `<w:p><w:pPr>${ctx.pageBreak ? "<w:pageBreakBefore/>" : ""}<w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr>${bgRun}</w:p>`;
+
+  // Elke regel in stukken knippen waar een grote tussenruimte zit (kolommen, tabellen)
+  for (const L of lines) {
+    const segs = [[L.items[0]]];
+    for (let k = 1; k < L.items.length; k++) {
+      const a = L.items[k - 1], b = L.items[k];
+      if (b.x - (a.x + a.w) > Math.max(a.size, b.size) * 1.2) segs.push([b]); else segs[segs.length - 1].push(b);
+    }
+    for (const seg of segs) {
+      if (!seg.some(i => i.s.trim())) continue;
+      const size = Math.max(...seg.map(i => i.size));
+      const x0 = seg[0].x, x1 = Math.max(...seg.map(i => i.x + i.w));
+      // kleur per item bepalen uit het verschil tussen de renders
+      for (const it of seg) it.color = textColor(fullData, bgData, W, H,
+        it.x * S, (it.x + it.w) * S, (vp.height - it.y - it.size * 0.8) * S, (vp.height - it.y + it.size * 0.2) * S);
+      const runs = toRuns(seg);
+      runs[0].t = runs[0].t.replace(/^\s+/, "");
+      const lineH = size * 1.17;
+      const yTop = vp.height - L.y - size * 0.93;       // basislijn → bovenkant van de regel
+      const w = Math.min((x1 - x0) * 1.12 + size, vp.width - x0);
+      xml += frameXml(x0, Math.max(0, yTop), Math.max(w, size), lineH, runs);
+    }
+  }
+  fullCanvas.width = bgCanvas.width = 0;
+  return xml;
+}
+
+/* ---------- Doorlopende tekst: alinea's ---------- */
+async function flowPage(page, ctx) {
+  const vp = page.getViewport({ scale: 1 });
+  const lines = await extractLines(page);
+  if (!lines.length) return null;
+  lines.forEach(L => { L.runs = toRuns(L.items); L.text = L.runs.map(r => r.t).join("").trim(); });
+  const left = Math.min(...lines.map(L => L.x0)), right = Math.max(...lines.map(L => L.x1)), fullWidth = right - left;
+  if (!ctx.margins) {
+    const clamp = v => Math.max(28, Math.min(100, v));
+    ctx.margins = { left: clamp(left), right: clamp(vp.width - right), top: clamp(vp.height - lines[0].y - lines[0].size), bottom: 50 };
+  }
+  const paras = [];
+  let P = null;
+  lines.forEach((L, i) => {
+    const prev = lines[i - 1];
+    const gap = prev ? prev.y - L.y : 0, lh = prev ? Math.max(prev.size, L.size) : L.size;
+    const bullet = /^([•·▪‣◦●○■–-]|\(?\d{1,2}[.)]|[a-z][.)])\s/.test(L.text);
+    const newPara = !P || gap > lh * 1.55 || gap < 0 || Math.abs(L.size - prev.size) > 1.2 || bullet ||
+                    L.x0 - prev.x0 > lh * 1.2 || prev.x1 < left + fullWidth * 0.75;
+    if (newPara) { P = { lines: [L], before: prev ? Math.max(0, gap - lh * 1.25) : 0 }; paras.push(P); }
+    else P.lines.push(L);
+  });
+  return paras.map((p, k) => {
+    const mid = vp.width / 2;
+    const center = p.lines.every(L => Math.abs((L.x0 + L.x1) / 2 - mid) < 12 && L.x0 > left + 20);
+    const indent = Math.max(0, p.lines[0].x0 - left);
+    const runs = [];
+    p.lines.forEach((L, li) => L.runs.forEach((r, ri) => {
+      let t = r.t;
+      const last = runs[runs.length - 1];
+      if (li > 0 && ri === 0 && last) {
+        if (/[a-zà-ÿ]-$/.test(last.t) && /^[a-zà-ÿ]/.test(t.trimStart())) { last.t = last.t.slice(0, -1); t = t.trimStart(); }
+        else if (!/\s$/.test(last.t)) t = " " + t.trimStart();
+      }
+      if (last && last.bold === r.bold && last.italic === r.italic && Math.abs(last.size - r.size) < 0.6 && last.font === r.font) last.t += t;
+      else runs.push({ ...r, t });
+    }));
+    const pPr = `<w:pPr>${ctx.pageBreak && k === 0 ? "<w:pageBreakBefore/>" : ""}<w:spacing w:before="${Math.min(tw(p.before), 720)}" w:after="0"/>` +
+      `${center ? '<w:jc w:val="center"/>' : indent > 6 ? `<w:ind w:left="${Math.min(tw(indent), 4000)}"/>` : ""}</w:pPr>`;
+    return `<w:p>${pPr}${runs.map(runXml).join("")}</w:p>`;
+  }).join("");
+}
+
+/* ---------- Word-bestand (.docx) opbouwen ---------- */
+async function pdfToDocx(pdf, mode, progress) {
+  const media = [];
+  const ctx = { margins: null, pageBreak: false, addMedia: blob => { media.push(blob); return media.length; } };
+  const parts = [];
+  let pageW = null, pageH = null;
+  for (let i = 1; i <= pdf.numPages; i++) {
+    progress(`Pagina ${i} van ${pdf.numPages}…`);
+    const page = await pdf.getPage(i);
+    const vp = page.getViewport({ scale: 1 });
+    if (pageW == null) { pageW = vp.width; pageH = vp.height; }
+    ctx.pageBreak = i > 1;
+    let xml = null;
+    if (mode === "layout") xml = await layoutPage(page, ctx);
+    else if (mode === "text") xml = await flowPage(page, ctx);
+    if (xml == null) {   // exacte kopie, of pagina zonder tekst bij doorlopende tekst
+      const c = await renderPage(page, false);
+      const id = ctx.addMedia(await toJpeg(c)); c.width = 0;
+      xml = { img: id, w: vp.width, h: vp.height, pageBreak: ctx.pageBreak };
+    }
+    parts.push(xml);
+    page.cleanup();
+  }
+  const m = mode === "text" ? (ctx.margins || { left: 57, right: 57, top: 57, bottom: 57 }) : { left: 0, right: 0, top: 0, bottom: 0 };
+  const usableW = pageW - m.left - m.right, usableH = pageH - m.top - m.bottom - 4;
+  const body = parts.map(p => {
+    if (typeof p === "string") return p;
+    const s = Math.min(usableW / p.w, usableH / p.h);
+    return inlineImageXml(p.img, "rIdImg" + p.img, p.w * s, p.h * s, p.pageBreak);
+  }).join("");
+
+  const doc = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>${body}<w:sectPr><w:pgSz w:w="${tw(pageW)}" w:h="${tw(pageH)}"${pageW > pageH ? ' w:orient="landscape"' : ""}/><w:pgMar w:top="${tw(m.top)}" w:right="${tw(m.right)}" w:bottom="${tw(m.bottom)}" w:left="${tw(m.left)}" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+
+  const zip = new JSZip();
+  zip.file("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`);
+  zip.file("_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`);
+  zip.file("word/_rels/document.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${media.map((_, k) =>
+    `<Relationship Id="rIdImg${k + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/afbeelding${k + 1}.jpeg"/>`).join("")}</Relationships>`);
+  zip.file("word/document.xml", doc);
+  media.forEach((b, k) => zip.file(`word/media/afbeelding${k + 1}.jpeg`, b));
+  progress("Word-bestand maken…");
+  return zip.generateAsync({ type: "blob", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+}
+
+/* ---------- Interface ---------- */
+async function handleFile(file) {
+  const card = el("div", { className: "card" });
+  const status = el("div", { className: "status" }, "Bezig met lezen…");
+  card.append(el("div", { className: "name" }, file.name), status);
+  $("list").prepend(card);
+  const fail = m => { status.textContent = "Fout: " + m; status.classList.add("err"); };
+  if (!window.pdfjsLib || !window.JSZip) return fail("de benodigde onderdelen zijn niet geladen (geen internet?).");
+  let pdf;
+  try { pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), fontExtraProperties: true }).promise; }
+  catch (e) { return fail(e.name === "PasswordException" ? "de PDF is beveiligd met een wachtwoord." : "geen geldige PDF."); }
+  try {
+    const blob = await pdfToDocx(pdf, $("mode").value, t => status.textContent = t);
+    const name = (file.name.replace(/\.pdf$/i, "") || "document").replace(/[\\/:*?"<>|]+/g, "_") + ".docx";
+    const btn = el("button", { className: "primary" }, "Download Word");
+    btn.onclick = () => download(blob, name);
+    card.append(btn);
+    status.textContent = `Klaar: ${pdf.numPages} pagina${pdf.numPages === 1 ? "" : "'s"}`;
+    if ($("auto").checked) download(blob, name);
+  } catch (e) { console.error(e); fail(e.message || "omzetten mislukt."); }
+  finally { pdf.destroy(); }
+}
+
+const drop = $("drop"), input = $("file");
+async function handleFiles(files) {
+  for (const f of files) {
+    if (!/\.pdf$/i.test(f.name) && f.type !== "application/pdf") {
+      const card = el("div", { className: "card" });
+      card.append(el("div", { className: "name" }, f.name), el("div", { className: "status err" }, "Overgeslagen: geen .pdf-bestand"));
+      $("list").prepend(card); continue;
+    }
+    await handleFile(f);
+  }
+}
+drop.addEventListener("click", () => input.click());
+input.addEventListener("change", () => { handleFiles([...input.files]); input.value = ""; });
+["dragenter", "dragover"].forEach(t => window.addEventListener(t, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(t => window.addEventListener(t, e => { e.preventDefault(); if (t === "drop" || e.target === drop) drop.classList.remove("over"); }));
+window.addEventListener("drop", e => { drop.classList.remove("over"); handleFiles([...e.dataTransfer.files]); });
+</script>
+</body>
+</html>
