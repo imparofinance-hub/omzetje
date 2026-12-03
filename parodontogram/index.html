@@ -171,9 +171,12 @@ async function run(file) {
     setStatus("Mobiliteit uitlezen…");
     await readMobility(base);
     $("fProth").value = prosthLines.join("\n");
-    // Ontbrekend: element zonder meetwaarden dat geen implantaat en geen brugtussendeel is
-    $("fMissing").value = [...UPPER, ...LOWER].filter(n => detected.includes(n) && !teeth[n] &&
-                             !implants.includes(n) && !pontics.includes(n)).sort((a, b) => a - b).join(", ");
+    // Ontbrekend: element zonder meetwaarden dat geen implantaat en geen brugtussendeel is.
+    // Ook elementen zonder nummer in de screenshot (lege, gestippelde kolom, bv. 18/28/38/48) tellen mee,
+    // maar alleen in een kaak waarin wel metingen staan.
+    const jawHas = list => list.some(n => teeth[n]);
+    $("fMissing").value = [...UPPER, ...LOWER].filter(n => !teeth[n] && !implants.includes(n) && !pontics.includes(n) &&
+                             jawHas(UPPER.includes(n) ? UPPER : LOWER)).sort((a, b) => a - b).join(", ");
     $("fPus").value = order().filter(n => teeth[n].sides.some(sd => sd.pus && sd.pus.some(Boolean)))
                              .sort((a, b) => a - b).join(", ");
     buildTable(); update();
@@ -590,7 +593,7 @@ function update() {
   const N = all.length, pct = x => N ? Math.round(x / N * 100) + "%" : "-";
   const a = all.filter(v => v <= 3).length, b = all.filter(v => v >= 4 && v <= 5).length, c = all.filter(v => v >= 6).length;
   const avg = N ? (all.reduce((s, v) => s + v, 0) / N).toFixed(1).replace(".", ",") : "-";
-  const missing = detected.filter(n => !teeth[n]).sort((x, y) => [...UPPER, ...LOWER].indexOf(x) - [...UPPER, ...LOWER].indexOf(y));
+  const missing = elList($("fMissing").value).sort((x, y) => [...UPPER, ...LOWER].indexOf(x) - [...UPPER, ...LOWER].indexOf(y));
   const jawOf = list => ({ boven: list.filter(n => UPPER.includes(n)), onder: list.filter(n => LOWER.includes(n)) });
   const gm = jawOf(ns), nm = jawOf(missing);
 
