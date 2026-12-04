@@ -78,11 +78,13 @@
       <details class="extra">
         <summary>Aanvullen (niet af te lezen uit het parodontogram)</summary>
         <div class="fields">
-          <label class="col">Kronen en bruggen (automatisch herkend, aan te passen; één per regel)
+          <label class="col">Kronen, bruggen en implantaten (automatisch herkend, aan te passen; één per regel)
             <textarea id="fProth" rows="2"></textarea></label>
+          <label>Ontbrekende elementen <input type="text" id="fMissing" class="els" style="width:260px">
+            <span style="color:var(--muted)">(automatisch herkend, aan te passen)</span></label>
           <label>Pusafvloed bij elementen <input type="text" id="fPus" placeholder="bijv. 13, 18, 26" class="els" style="width:220px">
             <span style="color:var(--muted)">(automatisch herkend, aan te passen)</span></label>
-          <label><input type="checkbox" id="fRec"> Regel met recessies toevoegen</label>
+          <label><input type="checkbox" id="fRec" checked> Regel met recessies toevoegen</label>
           <label><input type="checkbox" id="fDeep"> Regel met pockets ≥ 6 mm per element toevoegen</label>
           <label class="col">Overige bevindingen (één per regel)
             <textarea id="fExtra" rows="4" placeholder="Plaqueretentie bevorderende tandstand ter plaatse van het onderfront&#10;Palatumbeet, dekbeet en klasse II Angle-malocclusie"></textarea></label>
@@ -119,7 +121,9 @@ let teeth = {};        // n -> { jaw, sides:[{name, pocket[3], lg[3], bleed[3], 
 let detected = [];     // alle gevonden elementnummers
 let ocrWorker = null, digitWorker = null;
 let mobJobs = [];      // uitsneden rechtsboven in het icoontje, voor het mobiliteitscijfer
-let prosthLines = [];  // herkende bruggen en kronen, als regels voor het verslag
+let prosthLines = [];  // herkende bruggen, kronen en implantaten, als regels voor het verslag
+let implants = [];     // herkende implantaten (elementnummers)
+let pontics = [];      // herkende brugtussendelen (elementnummers)
 
 function setStatus(t, err) { $("status").textContent = t; $("status").classList.toggle("err", !!err); }
 const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : 0; };
@@ -170,6 +174,12 @@ async function run(file) {
     setStatus("Mobiliteit uitlezen…");
     await readMobility(base);
     $("fProth").value = prosthLines.join("\n");
+    // Ontbrekend: element zonder meetwaarden dat geen implantaat en geen brugtussendeel is.
+    // Ook elementen zonder nummer in de screenshot (lege, gestippelde kolom, bv. 18/28/38/48) tellen mee,
+    // maar alleen in een kaak waarin wel metingen staan.
+    const jawHas = list => list.some(n => teeth[n]);
+    $("fMissing").value = [...UPPER, ...LOWER].filter(n => !teeth[n] && !implants.includes(n) && !pontics.includes(n) &&
+                             jawHas(UPPER.includes(n) ? UPPER : LOWER)).sort((a, b) => a - b).join(", ");
     $("fPus").value = order().filter(n => teeth[n].sides.some(sd => sd.pus && sd.pus.some(Boolean)))
                              .sort((a, b) => a - b).join(", ");
     buildTable(); update();
@@ -187,7 +197,7 @@ async function run(file) {
 
 /* ---------- Uitlezen ---------- */
 function parse(words, px, W, H) {
-  teeth = {}; detected = []; mobJobs = []; prosthLines = [];
+  teeth = {}; detected = []; mobJobs = []; prosthLines = []; implants = []; pontics = [];
   const clean = s => s.replace(/[^A-Za-z0-9]/g, "");
   const labels = words.filter(w => /^[A-Za-z]+$/.test(clean(w.t)));
   const isWord = (w, re) => re.test(clean(w.t));
@@ -261,8 +271,25 @@ function parse(words, px, W, H) {
     }
     return seq.filter(n => have.has(n)).map(n => ({ n, x: have.get(n) }));
   };
+  // Boven- en onderkaak staan recht boven elkaar (18 boven 48, 17 boven 47, ...):
+  // een niet-gelezen elementnummer krijgt de plek van het element recht erboven/eronder.
+  const mirror = (els, other, seq, otherSeq) => {
+    const have = new Set(els.map(e => e.n));
+    const add = other.filter(o => !have.has(seq[otherSeq.indexOf(o.n)]))
+                     .map(o => ({ n: seq[otherSeq.indexOf(o.n)], x: o.x }));
+    return [...els, ...add];
+  };
+  const upper0 = upperEl;
+  upperEl = mirror(upperEl, lowerEl, UPPER, LOWER);
+  lowerEl = mirror(lowerEl, upper0, LOWER, UPPER);
   upperEl = fill(upperEl, UPPER, true);
   lowerEl = fill(lowerEl, LOWER, false);
+  // Nogmaals spiegelen: fill kan nu plekken gevonden hebben (via meetwaarden) die de andere kaak mist
+  const upper1 = upperEl;
+  upperEl = mirror(upperEl, lowerEl, UPPER, LOWER);
+  lowerEl = mirror(lowerEl, upper1, LOWER, UPPER);
+  const bySeq = seq => (a, b) => seq.indexOf(a.n) - seq.indexOf(b.n);
+  upperEl.sort(bySeq(UPPER)); lowerEl.sort(bySeq(LOWER));
   detected = [...upperEl, ...lowerEl].map(e => e.n);
 
   const pockets = labels.filter(w => isWord(w, /^pocket$/i)).sort((a, b) => a.cy - b.cy);
@@ -367,6 +394,7 @@ function parse(words, px, W, H) {
       }
     return c;
   };
+  const allCrowns = [];
   for (const jaw of ["upper", "lower"]) {
     const rows = jawRows[jaw];
     if (!rows || !rows.length) continue;
@@ -407,12 +435,29 @@ function parse(words, px, W, H) {
         }
       return n > colW * 2;   // kroonrand geeft ± 4 × colW pixels, een kruisje (ontbrekend) ± 1,7 × colW
     };
+    /* Implantaat: icoontje (kroontje met schroef) gevuld met lichtgrijs (± 229,231,235).
+       Alleen "binnenpixels" tellen (pixel én de 4 buren hebben die kleur), zodat dunne rasterlijnen
+       in dezelfde kleur niet meetellen. Gewone elementen, kronen en kruisjes hebben deze vulling niet. */
+    const isFill = (xx, yy) => { if (xx < 0 || yy < 0 || xx >= W || yy >= H) return false;
+      const i = (yy * W + xx) * 4;
+      return Math.abs(px[i] - 229) <= 8 && Math.abs(px[i + 1] - 231) <= 8 && Math.abs(px[i + 2] - 235) <= 8; };
+    const isImplant = x => {
+      let n = 0;
+      for (let yy = Math.round(y - half * 1.3); yy <= Math.round(y + half * 1.3); yy++)
+        for (let xx = Math.round(x - colW * 0.35); xx <= Math.round(x + colW * 0.35); xx++)
+          if (isFill(xx, yy) && isFill(xx - 1, yy) && isFill(xx + 1, yy) && isFill(xx, yy - 1) && isFill(xx, yy + 1)) n++;
+      return n > colW * 1.2;   // implantaat ± 2,5 × colW pixels, overige icoontjes 0
+    };
     const seq = jaw === "upper" ? UPPER : LOWER;
     const pos = new Map((jaw === "upper" ? upperEl : lowerEl).map(e => [e.n, e.x]));
     const type = {};
     for (const n of seq) {
       if (!pos.has(n)) continue;
-      if (!teeth[n] && isPontic(pos.get(n))) type[n] = "pontic";
+      if (isImplant(pos.get(n))) {
+        type[n] = "implant"; implants.push(n);
+        if (teeth[n]) { teeth[n].implant = true; teeth[n].furc = 0; }   // geen furcatie bij een implantaat
+      }
+      else if (!teeth[n] && isPontic(pos.get(n))) { type[n] = "pontic"; pontics.push(n); }
       else if (teeth[n] && isPillar(pos.get(n))) type[n] = "pillar";
     }
     const used = new Set();
@@ -420,16 +465,21 @@ function parse(words, px, W, H) {
       if (type[seq[i]] !== "pontic") continue;
       let k = i; while (k + 1 < seq.length && type[seq[k + 1]] === "pontic") k++;
       const pontics = seq.slice(i, k + 1);
-      const left = i > 0 && type[seq[i - 1]] === "pillar" ? seq[i - 1] : null;
-      const right = k + 1 < seq.length && type[seq[k + 1]] === "pillar" ? seq[k + 1] : null;
+      const isAbut = n => type[n] === "pillar" || type[n] === "implant";   // brug kan ook op een implantaat staan
+      const left = i > 0 && isAbut(seq[i - 1]) ? seq[i - 1] : null;
+      const right = k + 1 < seq.length && isAbut(seq[k + 1]) ? seq[k + 1] : null;
       if (left) used.add(left); if (right) used.add(right);
       prosthLines.push(`Brug van ${left || pontics[0]} naar ${right || pontics[pontics.length - 1]} met ` +
         `${pontics.length === 1 ? "tussendeel" : "tussendelen"} ${nlJoin(pontics)}`);
       i = k;
     }
-    const crowns = seq.filter(n => type[n] === "pillar" && !used.has(n)).sort((a, b) => a - b);
-    if (crowns.length) prosthLines.push(`${crowns.length === 1 ? "Kroon" : "Kronen"} ter plaatse van de ${nlJoin(crowns)}`);
+    allCrowns.push(...seq.filter(n => type[n] === "pillar" && !used.has(n)));
   }
+  // Kronen van boven- en onderkaak samen in één regel
+  allCrowns.sort((a, b) => a - b);
+  if (allCrowns.length) prosthLines.push(`${allCrowns.length === 1 ? "Kroon" : "Kronen"} ter plaatse van de ${nlJoin(allCrowns)}`);
+  implants.sort((a, b) => a - b);
+  if (implants.length) prosthLines.push(`${implants.length === 1 ? "Implantaat" : "Implantaten"} ter plaatse van de ${nlJoin(implants)}`);
 }
 
 /* ---------- Mobiliteit: cijfer rechtsboven in het icoontje (1 = graad I, 2 = graad II, ...) ---------- */
@@ -438,6 +488,7 @@ async function readMobility(base) {
   for (const j of mobJobs) {
     const t = teeth[j.n]; if (!t) continue;
     t.mob = 0; t.mobUnsure = false;
+    if (t.implant) continue;              // implantaat: geen mobiliteitscijfer
     const x0 = Math.max(0, Math.round(j.x0)), y0 = Math.max(0, Math.round(j.y0));
     const w = Math.min(base.width - x0, Math.round(j.x1 - j.x0)), h = Math.min(base.height - y0, Math.round(j.y1 - j.y0));
     if (w < 3 || h < 3) continue;
@@ -479,7 +530,10 @@ function buildTable() {
     teeth[n].sides.forEach((sd, si) => {
       const tr = document.createElement("tr");
       if (si === 0) {
-        const td = document.createElement("td"); td.className = "el"; td.rowSpan = teeth[n].sides.length; td.textContent = n; tr.append(td);
+        const td = document.createElement("td"); td.className = "el"; td.rowSpan = teeth[n].sides.length; td.textContent = n;
+        if (teeth[n].implant) { const s = document.createElement("div"); s.textContent = "implantaat";
+          s.style.cssText = "font-weight:400;font-size:11px;color:var(--accent)"; td.append(s); }
+        tr.append(td);
         const fd = document.createElement("td"); fd.rowSpan = teeth[n].sides.length;
         const sel = document.createElement("select");
         ["–", "I", "II", "III"].forEach((t, g) => sel.add(new Option(t, g)));
@@ -542,7 +596,7 @@ function update() {
   const N = all.length, pct = x => N ? Math.round(x / N * 100) + "%" : "-";
   const a = all.filter(v => v <= 3).length, b = all.filter(v => v >= 4 && v <= 5).length, c = all.filter(v => v >= 6).length;
   const avg = N ? (all.reduce((s, v) => s + v, 0) / N).toFixed(1).replace(".", ",") : "-";
-  const missing = detected.filter(n => !teeth[n]).sort((x, y) => [...UPPER, ...LOWER].indexOf(x) - [...UPPER, ...LOWER].indexOf(y));
+  const missing = elList($("fMissing").value).sort((x, y) => [...UPPER, ...LOWER].indexOf(x) - [...UPPER, ...LOWER].indexOf(y));
   const jawOf = list => ({ boven: list.filter(n => UPPER.includes(n)), onder: list.filter(n => LOWER.includes(n)) });
   const gm = jawOf(ns), nm = jawOf(missing);
 
@@ -553,6 +607,7 @@ function update() {
     gm.boven.length ? `  Bovenkaak: ${gm.boven.join(", ")}` : "  Bovenkaak: geen metingen",
     gm.onder.length ? `  Onderkaak: ${gm.onder.join(", ")}` : "  Onderkaak: geen metingen",
     `Niet gemeten / ontbrekend: ${missing.length ? [...nm.boven, ...nm.onder].join(", ") : "-"}`,
+    `Implantaten: ${implants.length ? implants.join(", ") : "-"}`,
     "",
     "Pocketdiepte:",
     `  ≤ 3 mm : ${a} (${pct(a)})`,
@@ -604,7 +659,7 @@ function buildReport() {
   if ($("fDeep").checked && deepEls.length)
     L.push(`Sondeerdieptes van 6 mm of meer ${bijEl(deepEls.sort((a, b) => a - b))}`);
   if ($("fRec").checked && lgs.length)
-    L.push(`${lgs.length === 1 ? "Recessie" : "Recessies"} ${range(Math.min(...lgs), Math.max(...lgs), "mm")}`);
+    L.push(`Recessie ${range(Math.min(...lgs), Math.max(...lgs), "mm")}`);
 
   // 2. Bloeding
   if (blTot) L.push(`Bloeding na sonderen ${Math.round(bl / blTot * 100)}%`);
@@ -627,7 +682,9 @@ function buildReport() {
     if (els.length) L.push(`Furcatie graad ${ROMAN[g]} ${bijEl(els)}`);
   });
 
-  // 6. Kronen en bruggen
+  // 6. Ontbrekende elementen, daarna kronen, bruggen en implantaten
+  const missingEls = elList($("fMissing").value);
+  if (missingEls.length) L.push(`${missingEls.length === 1 ? "Ontbrekend element" : "Ontbrekende elementen"} ${nlJoin(missingEls)}`);
   lines("fProth").forEach(s => L.push(s));
 
   reportLines = L;
