@@ -72,8 +72,10 @@
       <div class="row"><h2 style="margin:0;flex:1">Verslag</h2><button class="primary" id="copy">Kopieer verslag</button></div>
       <div id="report"></div>
       <div class="fields">
-        <label><input type="checkbox" id="fPlaque" checked autocomplete="off"> Plaque <input type="text" id="fPlaqueTxt" value="m.n. interdentaal en cervicaal" class="wide"></label>
-        <label><input type="checkbox" id="fTandsteen" checked autocomplete="off"> <input type="text" id="fTandsteenTxt" value="Gegeneraliseerd supra- en subgingivaal tandsteen en zwelling van de marginale gingivaranden" class="wide" style="width:560px"></label>
+        <label><input type="checkbox" class="fStd" autocomplete="off"> <span>Plaque m.n. interdentaal en cervicaal</span></label>
+        <label><input type="checkbox" class="fStd" autocomplete="off"> <span>Gegeneraliseerd supra- en subgingivaal tandsteen en zwelling van de marginale gingivaranden</span></label>
+        <label><input type="checkbox" class="fStd" autocomplete="off"> <span>Gegeneraliseerd supragingivaal tandsteen en zwelling van de marginale gingivaranden</span></label>
+        <label><input type="checkbox" class="fStd" autocomplete="off"> <span>Gegeneraliseerd subgingivaal tandsteen en zwelling van de marginale gingivaranden</span></label>
       </div>
       <details class="extra">
         <summary>Aanvullen (niet af te lezen uit het parodontogram)</summary>
@@ -665,8 +667,10 @@ function buildReport() {
   if (blTot) L.push(`Bloeding na sonderen ${Math.round(bl / blTot * 100)}%`);
 
   // 3. Handmatige bevindingen: plaque, tandsteen, pusafvloed, overige
-  if ($("fPlaque").checked) L.push(("Plaque " + $("fPlaqueTxt").value.trim()).trim());
-  if ($("fTandsteen").checked && $("fTandsteenTxt").value.trim()) L.push($("fTandsteenTxt").value.trim());
+  // Vaste standaardzinnen: de tekst naast elk aangevinkt vakje komt in het verslag
+  document.querySelectorAll(".fStd").forEach(cb => {
+    if (cb.checked) L.push(cb.nextElementSibling.textContent.trim());
+  });
   const pus = elList($("fPus").value);
   if (pus.length) L.push(`Pusafvloed ${bijEl(pus)}`);
   lines("fExtra").forEach(s => L.push(s));
