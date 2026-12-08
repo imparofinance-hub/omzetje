@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Word naar PDF</title>
+<style>
+  :root { --accent:#2563eb; --border:#d4d4d8; --muted:#6b7280; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Segoe UI",Arial,sans-serif; background:#f4f4f5; color:#18181b; }
+  main { max-width:900px; margin:0 auto; padding:24px 16px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  p.sub { color:var(--muted); margin:0 0 18px; font-size:14px; }
+  #drop { border:2px dashed var(--border); border-radius:12px; background:#fff; padding:44px 20px;
+          text-align:center; cursor:pointer; transition:.15s; }
+  #drop.over { border-color:var(--accent); background:#eff6ff; }
+  #drop strong { font-size:17px; display:block; margin-bottom:6px; }
+  #drop span { color:var(--muted); font-size:14px; }
+  .opts { margin:12px 2px 20px; font-size:14px; color:#3f3f46; display:flex; gap:18px; flex-wrap:wrap; }
+  .card { background:#fff; border:1px solid var(--border); border-radius:10px; margin-bottom:18px; overflow:hidden; }
+  .card .top { padding:12px 14px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; border-bottom:1px solid var(--border); }
+  .card .name { font-weight:600; flex:1; min-width:200px; word-break:break-all; }
+  .card .status { font-size:13px; color:var(--muted); }
+  .card .status.err { color:#b91c1c; }
+  .card .out { background:#e4e4e7; overflow:auto; max-height:80vh; }
+  .card .out .docx-wrapper { background:#e4e4e7; padding:20px 10px; }
+  button { font:inherit; font-size:13px; padding:6px 12px; border-radius:6px; border:1px solid var(--border);
+           background:#fff; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  .note { font-size:13px; color:var(--muted); margin-top:-8px; margin-bottom:18px; }
+
+  /* Afdrukken: alleen het gekozen document, zonder grijze rand */
+  @media print {
+    @page { margin:0; }
+    body { background:#fff; }
+    body.printing main > *:not(#list) { display:none !important; }
+    body.printing .card { border:0; border-radius:0; margin:0; }
+    body.printing .card:not(.print-me), body.printing .card .top { display:none !important; }
+    body.printing .card .out { max-height:none; overflow:visible; background:#fff; }
+    body.printing .docx-wrapper { padding:0 !important; background:#fff !important; display:block !important; }
+    body.printing section.docx { box-shadow:none !important; margin:0 !important; break-after:page; page-break-after:always; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <a href="../" style="display:inline-block;margin-bottom:14px;font-size:14px;color:#2563eb;text-decoration:none">&larr; Omzetje</a>
+  <h1>Word naar PDF</h1>
+  <p class="sub">Sleep Word-bestanden (<code>.docx</code>) hierheen. Alles gebeurt lokaal in je browser; er wordt niets geüpload.</p>
+
+  <div id="drop">
+    <strong>Sleep .docx-bestanden hierheen</strong>
+    <span>of klik om bestanden te kiezen</span>
+    <input id="file" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden>
+  </div>
+
+  <div class="opts">
+    <label><input type="checkbox" id="auto" autocomplete="off"> PDF direct downloaden na slepen</label>
+  </div>
+  <p class="note">Tip: "Download PDF" maakt een PDF van afbeeldingen van de pagina's. Wil je selecteerbare tekst, kies dan
+    "Afdrukken / Opslaan als PDF" en kies als printer "Opslaan als PDF". Oude <code>.doc</code>-bestanden eerst in Word opslaan als <code>.docx</code>.</p>
+
+  <div id="list"></div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/docx-preview@0.3.5/dist/docx-preview.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<script>
+"use strict";
+const PT_TO_MM = 25.4 / 72, PX_TO_MM = 25.4 / 96;
+
+function el(tag, attrs = {}, text) {
+  const e = document.createElement(tag);
+  Object.assign(e, attrs);
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+/* Lengte uit een CSS-waarde ("595.3pt", "210mm", "794px") naar mm */
+function toMm(v) {
+  const m = String(v || "").match(/^([\d.]+)\s*(pt|mm|cm|in|px)?$/);
+  if (!m) return null;
+  const n = parseFloat(m[1]);
+  return { pt: n * PT_TO_MM, mm: n, cm: n * 10, in: n * 25.4, px: n * PX_TO_MM }[m[2] || "px"];
+}
+
+/* ---------- PDF maken: elke Word-pagina wordt een PDF-pagina ---------- */
+async function makePdf(container, filename, onProgress) {
+  if (!window.jspdf || !window.html2canvas) throw new Error("PDF-bibliotheek niet geladen (geen internet?). Gebruik 'Afdrukken / Opslaan als PDF'.");
+  const { jsPDF } = window.jspdf;
+  const sections = [...container.querySelectorAll("section.docx")];
+  if (!sections.length) throw new Error("Geen pagina's gevonden in het document.");
+  let pdf = null, n = 0;
+
+  for (const sec of sections) {
+    onProgress && onProgress(++n, sections.length);
+    const wMm = toMm(sec.style.width) || sec.offsetWidth * PX_TO_MM;
+    const hMm = toMm(sec.style.minHeight) || wMm * 297 / 210;
+    const shadow = sec.style.boxShadow; sec.style.boxShadow = "none";
+    const canvas = await html2canvas(sec, { scale: 2, useCORS: true, backgroundColor: "#ffffff", logging: false });
+    sec.style.boxShadow = shadow;
+
+    // Langere secties (geen opgeslagen pagina-einden) in stukken van één pagina knippen
+    const pageHpx = Math.round(canvas.width * hMm / wMm);
+    for (let y = 0; y < canvas.height; y += pageHpx) {
+      const sliceH = Math.min(pageHpx, canvas.height - y);
+      if (y > 0 && sliceH < 8) break;
+      const part = document.createElement("canvas");
+      part.width = canvas.width; part.height = pageHpx;
+      const ctx = part.getContext("2d");
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, part.width, part.height);
+      ctx.drawImage(canvas, 0, y, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
+      const orient = wMm > hMm ? "landscape" : "portrait";
+      if (!pdf) pdf = new jsPDF({ unit: "mm", format: [wMm, hMm], orientation: orient, compress: true });
+      else pdf.addPage([wMm, hMm], orient);
+      pdf.addImage(part.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, wMm, hMm);
+    }
+  }
+  pdf.save(filename);
+}
+
+/* ---------- UI ---------- */
+const list = document.getElementById("list");
+
+async function handleFile(file) {
+  const card = el("div", { className: "card" });
+  const top = el("div", { className: "top" });
+  const name = el("div", { className: "name" }, file.name);
+  const status = el("div", { className: "status" }, "Bezig met lezen…");
+  top.append(name, status);
+  card.append(top);
+  list.prepend(card);
+
+  if (!window.docx) {
+    status.textContent = "Fout: Word-lezer niet geladen (geen internet?)."; status.classList.add("err");
+    return;
+  }
+
+  const out = el("div", { className: "out" });
+  const styleBox = el("div");
+  card.append(styleBox, out);
+  try {
+    await window.docx.renderAsync(await file.arrayBuffer(), out, styleBox, {
+      className: "docx",
+      inWrapper: true,
+      breakPages: true,
+      ignoreLastRenderedPageBreak: false,
+      ignoreWidth: false,
+      ignoreHeight: false,
+      renderHeaders: true,
+      renderFooters: true,
+      renderFootnotes: true,
+      renderEndnotes: true,
+      useBase64URL: true,
+      experimental: true
+    });
+  } catch (e) {
+    console.error(e);
+    out.remove();
+    status.textContent = "Fout: dit bestand kon niet gelezen worden. Is het een geldig .docx-bestand?"; status.classList.add("err");
+    return;
+  }
+
+  const pdfName = (file.name.replace(/\.docx$/i, "") || "document").replace(/[\\/:*?"<>|]+/g, "_") + ".pdf";
+  const btnPdf = el("button", { className: "primary" }, "Download PDF");
+  const btnPrint = el("button", {}, "Afdrukken / Opslaan als PDF");
+  top.append(btnPdf, btnPrint);
+
+  const doPdf = async () => {
+    btnPdf.disabled = true; status.classList.remove("err");
+    try {
+      await document.fonts.ready;
+      await makePdf(out, pdfName, (i, t) => status.textContent = `PDF maken… pagina ${i} van ${t}`);
+      status.textContent = "PDF opgeslagen: " + pdfName;
+    } catch (e) {
+      console.error(e);
+      status.textContent = "Fout: " + e.message; status.classList.add("err");
+    }
+    btnPdf.disabled = false;
+  };
+  btnPdf.onclick = doPdf;
+
+  btnPrint.onclick = () => {
+    const first = out.querySelector("section.docx");
+    const w = first && first.style.width, h = first && first.style.minHeight;
+    const pageStyle = el("style", {}, w && h ? `@page { size: ${w} ${h}; margin: 0; }` : "");
+    document.head.append(pageStyle);
+    document.body.classList.add("printing"); card.classList.add("print-me");
+    const done = () => { document.body.classList.remove("printing"); card.classList.remove("print-me"); pageStyle.remove(); };
+    window.addEventListener("afterprint", done, { once: true });
+    window.print();
+  };
+
+  const pages = out.querySelectorAll("section.docx").length;
+  status.textContent = `Klaar (${pages} ${pages === 1 ? "pagina" : "pagina's"})`;
+  if (document.getElementById("auto").checked) await doPdf();
+}
+
+const drop = document.getElementById("drop");
+const input = document.getElementById("file");
+async function handleFiles(files) {
+  for (const f of files) {
+    if (!/\.docx$/i.test(f.name)) {
+      const card = el("div", { className: "card" });
+      const top = el("div", { className: "top" });
+      const why = /\.doc$/i.test(f.name) ? "Oud .doc-formaat: sla het eerst in Word op als .docx" : "Overgeslagen: geen .docx-bestand";
+      top.append(el("div", { className: "name" }, f.name), el("div", { className: "status err" }, why));
+      card.append(top); list.prepend(card);
+      continue;
+    }
+    await handleFile(f);
+  }
+}
+drop.addEventListener("click", () => input.click());
+input.addEventListener("change", () => { handleFiles([...input.files]); input.value = ""; });
+["dragenter", "dragover"].forEach(t => window.addEventListener(t, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(t => window.addEventListener(t, e => { e.preventDefault(); if (t === "drop" || e.target === drop) drop.classList.remove("over"); }));
+window.addEventListener("drop", e => { drop.classList.remove("over"); handleFiles([...e.dataTransfer.files]); });
+</script>
+</body>
+</html>
