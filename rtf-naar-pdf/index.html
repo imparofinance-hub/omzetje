@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RTF naar PDF</title>
+<style>
+  :root { --accent:#2563eb; --border:#d4d4d8; --muted:#6b7280; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Segoe UI",Arial,sans-serif; background:#f4f4f5; color:#18181b; }
+  main { max-width:900px; margin:0 auto; padding:24px 16px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  p.sub { color:var(--muted); margin:0 0 18px; font-size:14px; }
+  #drop { border:2px dashed var(--border); border-radius:12px; background:#fff; padding:44px 20px;
+          text-align:center; cursor:pointer; transition:.15s; }
+  #drop.over { border-color:var(--accent); background:#eff6ff; }
+  #drop strong { font-size:17px; display:block; margin-bottom:6px; }
+  #drop span { color:var(--muted); font-size:14px; }
+  .opts { margin:12px 2px 20px; font-size:14px; color:#3f3f46; display:flex; gap:18px; flex-wrap:wrap; }
+  .note { font-size:13px; color:var(--muted); margin-top:-8px; margin-bottom:18px; }
+  .card { background:#fff; border:1px solid var(--border); border-radius:10px; margin-bottom:18px; overflow:hidden; }
+  .card .top { padding:12px 14px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; border-bottom:1px solid var(--border); }
+  .card .name { font-weight:600; flex:1; min-width:200px; word-break:break-all; }
+  .card .status { font-size:13px; color:var(--muted); }
+  .card .status.err { color:#b91c1c; }
+  .card .out { background:#e4e4e7; overflow:auto; max-height:80vh; padding:20px 10px; }
+  .page { background:#fff; margin:0 auto; box-shadow:0 0 10px rgba(0,0,0,.15); }
+  .rtf { font-family:"Times New Roman",serif; font-size:12pt; color:#000; overflow-wrap:anywhere; }
+  .rtf img, .rtf svg { max-width:100%; height:auto; }
+  .rtf table { border-collapse:collapse; }
+  .rtf.plain { white-space:pre-wrap; }
+  button { font:inherit; font-size:13px; padding:6px 12px; border-radius:6px; border:1px solid var(--border);
+           background:#fff; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+
+  /* Afdrukken: alleen het gekozen document */
+  @media print {
+    body { background:#fff; }
+    body.printing main > *:not(#list) { display:none !important; }
+    body.printing .card { border:0; border-radius:0; margin:0; }
+    body.printing .card:not(.print-me), body.printing .card .top { display:none !important; }
+    body.printing .card .out { max-height:none; overflow:visible; background:#fff; padding:0; }
+    body.printing .page { box-shadow:none; padding:0 !important; width:auto !important; min-height:0 !important; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <a href="../" style="display:inline-block;margin-bottom:14px;font-size:14px;color:#2563eb;text-decoration:none">&larr; Omzetje</a>
+  <h1>RTF naar PDF</h1>
+  <p class="sub">Sleep RTF-bestanden (<code>.rtf</code>) hierheen. Alles gebeurt lokaal in je browser; er wordt niets geüpload.</p>
+
+  <div id="drop">
+    <strong>Sleep .rtf-bestanden hierheen</strong>
+    <span>of klik om bestanden te kiezen</span>
+    <input id="file" type="file" accept=".rtf,application/rtf,text/rtf" multiple hidden>
+  </div>
+
+  <div class="opts">
+    <label><input type="checkbox" id="auto" autocomplete="off"> PDF direct downloaden na slepen</label>
+  </div>
+  <p class="note">Tip: "Download PDF" maakt een PDF van afbeeldingen van de pagina's. Wil je selecteerbare tekst, kies dan
+    "Afdrukken / Opslaan als PDF" en kies als printer "Opslaan als PDF".</p>
+
+  <div id="list"></div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/rtf.js@3.0.9/dist/WMFJS.bundle.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/rtf.js@3.0.9/dist/EMFJS.bundle.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/rtf.js@3.0.9/dist/RTFJS.bundle.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.1/dist/html2pdf.bundle.min.js"></script>
+<script>
+"use strict";
+try { RTFJS.loggingEnabled(false); WMFJS.loggingEnabled(false); EMFJS.loggingEnabled(false); } catch {}
+
+function el(tag, attrs = {}, text) {
+  const e = document.createElement(tag);
+  Object.assign(e, attrs);
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+/* ---------- Paginaformaat uit de RTF (twips: 1440 per inch) ---------- */
+function pageSetup(head) {
+  const num = (k, d) => { const m = head.match(new RegExp("\\\\" + k + "(-?\\d+)")); return m ? +m[1] : d; };
+  let w = num("paperw", 11906), h = num("paperh", 16838);         // standaard A4
+  if (/\\landscape\b/.test(head) && h > w) [w, h] = [h, w];
+  const tw = t => t * 25.4 / 1440;                                 // twips -> mm
+  return {
+    wMm: tw(w), hMm: tw(h),
+    top: tw(num("margt", 1440)), right: tw(num("margr", 1800)),
+    bottom: tw(num("margb", 1440)), left: tw(num("margl", 1800))
+  };
+}
+const mmToPx = mm => mm * 96 / 25.4;
+
+/* ---------- Noodoplossing: alleen de tekst uit de RTF halen ---------- */
+const SKIP = new Set(["fonttbl","colortbl","stylesheet","info","pict","header","footer","headerl","headerr","footerl","footerr",
+  "listtable","listoverridetable","rsidtbl","generator","xmlnstbl","themedata","colorschememapping","latentstyles","datastore",
+  "object","objdata","filetbl","revtbl","fldinst","bkmkstart","bkmkend","pgdsctbl","listtext","pntext"]);
+function rtfToText(rtf) {
+  const m = rtf.match(/\\ansicpg(\d+)/);
+  let enc = "windows-" + (m ? m[1] : "1252");
+  try { new TextDecoder(enc); } catch { enc = "windows-1252"; }
+  const dec = new TextDecoder(enc);
+  let out = "", bytes = [];
+  const flush = () => { if (bytes.length) { out += dec.decode(new Uint8Array(bytes)); bytes = []; } };
+  const emit = s => { flush(); out += s; };
+  const stack = []; let skip = false, uc = 1, ucSkip = 0, groupStart = false, star = false;
+  for (let i = 0, n = rtf.length; i < n;) {
+    const c = rtf[i];
+    if (c === "{") { stack.push({ skip, uc }); groupStart = true; star = false; i++; continue; }
+    if (c === "}") { const s = stack.pop(); if (s) ({ skip, uc } = s); groupStart = false; i++; continue; }
+    if (c === "\\") {
+      const nx = rtf[i + 1] || "";
+      if (/[a-zA-Z]/.test(nx)) {
+        let j = i + 1; while (j < n && /[a-zA-Z]/.test(rtf[j])) j++;
+        const word = rtf.slice(i + 1, j); let num = null, k = j;
+        if (rtf[k] === "-" || /\d/.test(rtf[k] || "")) { const s = k++; while (k < n && /\d/.test(rtf[k])) k++; num = +rtf.slice(s, k); }
+        if (rtf[k] === " ") k++;
+        i = k;
+        const first = groupStart; groupStart = false;
+        if (star) { star = false; skip = true; continue; }
+        if (first && SKIP.has(word)) { skip = true; continue; }
+        if (word === "uc") { uc = num ?? 1; continue; }
+        if (skip) continue;
+        switch (word) {
+          case "par": case "line": case "sect": case "page": case "row": emit("\n"); break;
+          case "tab": case "cell": emit("\t"); break;
+          case "u": emit(String.fromCharCode(num < 0 ? num + 65536 : num)); ucSkip = uc; break;
+          case "lquote": emit("‘"); break; case "rquote": emit("’"); break;
+          case "ldblquote": emit("“"); break; case "rdblquote": emit("”"); break;
+          case "bullet": emit("•"); break; case "endash": emit("–"); break; case "emdash": emit("—"); break;
+        }
+        continue;
+      }
+      groupStart = false;
+      if (nx === "*") { star = true; i += 2; continue; }
+      if (nx === "'") {
+        const h = parseInt(rtf.substr(i + 2, 2), 16); i += 4;
+        if (ucSkip > 0) { ucSkip--; continue; }
+        if (!skip && !isNaN(h)) bytes.push(h);
+        continue;
+      }
+      i += 2;
+      if (skip) continue;
+      if (nx === "\\" || nx === "{" || nx === "}") bytes.push(nx.charCodeAt(0));
+      else if (nx === "~") emit(" ");
+      else if (nx === "\n" || nx === "\r") emit("\n");
+      continue;
+    }
+    groupStart = false; star = false; i++;
+    if (c === "\r" || c === "\n") continue;
+    if (ucSkip > 0) { ucSkip--; continue; }
+    if (!skip) bytes.push(c.charCodeAt(0) & 0xFF);
+  }
+  flush();
+  return out.replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/* ---------- RTF omzetten naar HTML ---------- */
+async function renderRtf(buf) {
+  const doc = new RTFJS.Document(buf, {});
+  const elements = await doc.render();
+  const box = el("div", { className: "rtf" });
+  box.append(...elements);
+  return box;
+}
+
+/* ---------- UI ---------- */
+const list = document.getElementById("list");
+
+async function handleFile(file) {
+  const card = el("div", { className: "card" });
+  const top = el("div", { className: "top" });
+  const status = el("div", { className: "status" }, "Bezig met lezen…");
+  top.append(el("div", { className: "name" }, file.name), status);
+  card.append(top);
+  list.prepend(card);
+
+  const buf = await file.arrayBuffer();
+  const head = new TextDecoder("latin1").decode(new Uint8Array(buf, 0, Math.min(buf.byteLength, 200000)));
+  if (!head.startsWith("{\\rtf")) {
+    status.textContent = "Fout: dit is geen geldig RTF-bestand."; status.classList.add("err");
+    return;
+  }
+  const ps = pageSetup(head);
+
+  let content, simple = false;
+  try {
+    if (!window.RTFJS) throw new Error("rtf.js niet geladen");
+    content = await renderRtf(buf);
+  } catch (e) {
+    console.warn("Volledige weergave mislukt, alleen tekst:", e);
+    const full = new TextDecoder("latin1").decode(new Uint8Array(buf));
+    content = el("div", { className: "rtf plain" }, rtfToText(full));
+    simple = true;
+  }
+
+  const page = el("div", { className: "page" });
+  page.style.width = mmToPx(ps.wMm) + "px";
+  page.style.minHeight = mmToPx(ps.hMm) + "px";
+  page.style.padding = `${mmToPx(ps.top)}px ${mmToPx(ps.right)}px ${mmToPx(ps.bottom)}px ${mmToPx(ps.left)}px`;
+  page.append(content);
+  const out = el("div", { className: "out" });
+  out.append(page);
+  card.append(out);
+
+  const pdfName = (file.name.replace(/\.rtf$/i, "") || "document").replace(/[\\/:*?"<>|]+/g, "_") + ".pdf";
+  const btnPdf = el("button", { className: "primary" }, "Download PDF");
+  const btnPrint = el("button", {}, "Afdrukken / Opslaan als PDF");
+  top.append(btnPdf, btnPrint);
+
+  const doPdf = async () => {
+    if (!window.html2pdf) { status.textContent = "Fout: PDF-bibliotheek niet geladen (geen internet?). Gebruik 'Afdrukken / Opslaan als PDF'."; status.classList.add("err"); return; }
+    btnPdf.disabled = true; status.textContent = "PDF maken…"; status.classList.remove("err");
+    try {
+      await document.fonts.ready;
+      await html2pdf().set({
+        margin: [ps.top, ps.right, ps.bottom, ps.left],
+        filename: pdfName,
+        image: { type: "jpeg", quality: 0.95 },
+        html2canvas: { scale: 2, useCORS: true, backgroundColor: "#ffffff", logging: false },
+        jsPDF: { unit: "mm", format: [ps.wMm, ps.hMm], orientation: ps.wMm > ps.hMm ? "landscape" : "portrait" },
+        pagebreak: { mode: ["css", "legacy"] }
+      }).from(content).save();
+      status.textContent = "PDF opgeslagen: " + pdfName;
+    } catch (e) {
+      console.error(e);
+      status.textContent = "Fout: " + e.message; status.classList.add("err");
+    }
+    btnPdf.disabled = false;
+  };
+  btnPdf.onclick = doPdf;
+
+  btnPrint.onclick = () => {
+    const pageStyle = el("style", {}, `@page { size: ${ps.wMm}mm ${ps.hMm}mm; margin: ${ps.top}mm ${ps.right}mm ${ps.bottom}mm ${ps.left}mm; }`);
+    document.head.append(pageStyle);
+    document.body.classList.add("printing"); card.classList.add("print-me");
+    window.addEventListener("afterprint", () => {
+      document.body.classList.remove("printing"); card.classList.remove("print-me"); pageStyle.remove();
+    }, { once: true });
+    window.print();
+  };
+
+  status.textContent = simple ? "Klaar (alleen tekst; opmaak kon niet gelezen worden)" : "Klaar";
+  if (document.getElementById("auto").checked) await doPdf();
+}
+
+const drop = document.getElementById("drop");
+const input = document.getElementById("file");
+async function handleFiles(files) {
+  for (const f of files) {
+    if (!/\.rtf$/i.test(f.name)) {
+      const card = el("div", { className: "card" });
+      const top = el("div", { className: "top" });
+      top.append(el("div", { className: "name" }, f.name), el("div", { className: "status err" }, "Overgeslagen: geen .rtf-bestand"));
+      card.append(top); list.prepend(card);
+      continue;
+    }
+    await handleFile(f);
+  }
+}
+drop.addEventListener("click", () => input.click());
+input.addEventListener("change", () => { handleFiles([...input.files]); input.value = ""; });
+["dragenter", "dragover"].forEach(t => window.addEventListener(t, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(t => window.addEventListener(t, e => { e.preventDefault(); if (t === "drop" || e.target === drop) drop.classList.remove("over"); }));
+window.addEventListener("drop", e => { drop.classList.remove("over"); handleFiles([...e.dataTransfer.files]); });
+</script>
+</body>
+</html>
